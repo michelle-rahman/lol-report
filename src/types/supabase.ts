@@ -2174,6 +2174,13 @@ export type Database = {
               error: true
             } & "Could not choose the best candidate function between: public.can_access_image(target_image_id => text), public.can_access_image(target_image_id => uuid). Try renaming the parameters or the function itself in the database so function overloading can be resolved"
           }
+      get_study_stats_entry_counts: {
+        Args: never
+        Returns: {
+          stats_entry_count: number
+          study_id: number
+        }[]
+      }
       can_access_invitation_by_token: {
         Args: { target_token: string }
         Returns: boolean

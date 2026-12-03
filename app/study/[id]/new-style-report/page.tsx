@@ -4,6 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { LocalStudyWindow } from "@/components/local-study-window";
 import { ReportLoadForm } from "@/components/report-load-form";
+import { SearchableStudySelect } from "@/components/searchable-study-select";
 import {
   StudyNewStyleCaptionBreakdown,
   StudyNewStyleUserTable,
@@ -13,6 +14,9 @@ import {
 import type { Database, Tables } from "@/src/types/supabase";
 import { formatDurationFromMinutes } from "@/utils/format-duration";
 import { createClient } from "@/utils/supabase/server";
+import { buildStudySearchOptions } from "@/utils/study-search-options";
+import { getStudyStatsEntryCounts } from "@/utils/supabase/study-stats";
+import { hasRecordedStudyVoteTiming } from "@/utils/supabase/study-metric-availability";
 
 const NEW_STYLE_MIN_STUDY_ID = 7;
 const DEFAULT_MIN_USER_NAVIGATION_EVENTS = 1;
@@ -815,7 +819,16 @@ export default async function NewStyleReportPage({
     MAX_MIN_USER_NAVIGATION_EVENTS,
   );
   const supabase = await createClient();
-  const studies = await getStudies(supabase);
+  const [studies, statsEntryCounts, hasGlobalVoteTimingStats] = await Promise.all([
+    getStudies(supabase),
+    getStudyStatsEntryCounts(supabase),
+    hasRecordedStudyVoteTiming(supabase),
+  ]);
+  const studySearchOptions = buildStudySearchOptions(
+    studies,
+    statsEntryCounts,
+    getStudyLabel,
+  );
   const selectedStudy = studies.find((study) => study.id === requestedStudyId) ?? null;
   if (selectedStudy === null) {
     notFound();
@@ -895,21 +908,14 @@ export default async function NewStyleReportPage({
               suffix: "new-style-report",
             }}
           >
-            <label className="app-muted space-y-1 text-sm">
-              <span className="block">Change Study</span>
-              <select
-                name="studyId"
-                defaultValue={requestedStudyId.toString()}
-                disabled={studies.length === 0}
-                className="app-input h-9 min-w-80 rounded-md px-2 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {studies.map((study) => (
-                  <option key={study.id} value={study.id}>
-                    {getStudyLabel(study)}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <SearchableStudySelect
+              name="studyId"
+              label="Change study"
+              options={studySearchOptions}
+              defaultValue={requestedStudyId.toString()}
+              disabled={studies.length === 0}
+              className="app-input h-9 w-full min-w-0 rounded-md px-2 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            />
             <label className="app-muted space-y-1 text-sm">
               <span className="block">Min user nav events</span>
               <input
@@ -984,7 +990,10 @@ export default async function NewStyleReportPage({
             </div>
           </div>
           {thresholdUserRows.length ? (
-            <StudyNewStyleUserTable rows={thresholdUserRows} />
+            <StudyNewStyleUserTable
+              rows={thresholdUserRows}
+              showMedianTimeToVote={hasGlobalVoteTimingStats}
+            />
           ) : (
             <p className="app-muted text-sm">No users match the current threshold.</p>
           )}

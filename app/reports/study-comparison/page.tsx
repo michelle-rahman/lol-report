@@ -2,11 +2,14 @@ import Link from "next/link";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import type { Database, Tables } from "@/src/types/supabase";
+import { SearchableStudySelect } from "@/components/searchable-study-select";
+import { buildStudySearchOptions } from "@/utils/study-search-options";
 import {
   type StudyCaptionVoteEventRow,
   isPositiveStudyVote,
 } from "@/utils/study-vote-events";
 import { createClient } from "@/utils/supabase/server";
+import { getStudyStatsEntryCounts } from "@/utils/supabase/study-stats";
 
 const QUERY_CHUNK_SIZE = 120;
 const MIN_QUERY_CHUNK_SIZE = 1;
@@ -531,7 +534,15 @@ export default async function StudyComparisonPage({
   const generatedAtUtc = new Date().toISOString();
 
   const supabase = await createClient();
-  const studies = await getStudies(supabase);
+  const [studies, statsEntryCounts] = await Promise.all([
+    getStudies(supabase),
+    getStudyStatsEntryCounts(supabase),
+  ]);
+  const studySearchOptions = buildStudySearchOptions(
+    studies,
+    statsEntryCounts,
+    getStudyLabel,
+  );
   const studyById = new Map(studies.map((study) => [study.id, study]));
   const defaultStudyAId = studies[0]?.id ?? null;
   const defaultStudyBId = studies.find((study) => study.id !== defaultStudyAId)?.id ?? null;
@@ -646,36 +657,20 @@ export default async function StudyComparisonPage({
             Generated at: {generatedAtUtc}
           </p>
           <form method="get" className="flex flex-wrap items-end gap-3">
-            <label className="app-muted space-y-1 text-sm">
-              <span className="block">Study A</span>
-              <select
-                name="studyA"
-                defaultValue={selectedStudyA?.id.toString() ?? ""}
-                disabled={studies.length === 0}
-                className="app-input h-9 min-w-72 rounded-md px-2 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {studies.map((study) => (
-                  <option key={`study-a-${study.id}`} value={study.id}>
-                    {getStudyLabel(study)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="app-muted space-y-1 text-sm">
-              <span className="block">Study B</span>
-              <select
-                name="studyB"
-                defaultValue={selectedStudyB?.id.toString() ?? ""}
-                disabled={studies.length === 0}
-                className="app-input h-9 min-w-72 rounded-md px-2 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {studies.map((study) => (
-                  <option key={`study-b-${study.id}`} value={study.id}>
-                    {getStudyLabel(study)}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <SearchableStudySelect
+              name="studyA"
+              label="Study A"
+              options={studySearchOptions}
+              defaultValue={selectedStudyA?.id.toString() ?? ""}
+              disabled={studies.length === 0}
+            />
+            <SearchableStudySelect
+              name="studyB"
+              label="Study B"
+              options={studySearchOptions}
+              defaultValue={selectedStudyB?.id.toString() ?? ""}
+              disabled={studies.length === 0}
+            />
             <button
               type="submit"
               disabled={studies.length < 2}

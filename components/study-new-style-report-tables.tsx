@@ -225,9 +225,13 @@ const sortStudyNewStyleCaptionRows = (
 
 type StudyNewStyleUserTableProps = {
   rows: StudyNewStyleUserTableRow[];
+  showMedianTimeToVote?: boolean;
 };
 
-export function StudyNewStyleUserTable({ rows }: StudyNewStyleUserTableProps) {
+export function StudyNewStyleUserTable({
+  rows,
+  showMedianTimeToVote = true,
+}: StudyNewStyleUserTableProps) {
   const [sortBy, setSortBy] = useState<StudyNewStyleUserSortKey>(
     DEFAULT_STUDY_NEW_STYLE_USER_SORT_KEY,
   );
@@ -323,7 +327,9 @@ export function StudyNewStyleUserTable({ rows }: StudyNewStyleUserTableProps) {
                 {renderSortableHeader("Seen", "captions_seen")}
                 {renderSortableHeader("Like rate", "like_rate")}
                 {renderSortableHeader("Median next", "median_time_to_next_caption_minutes")}
-                {renderSortableHeader("Median like", "median_time_to_vote_minutes")}
+                {showMedianTimeToVote
+                  ? renderSortableHeader("Median like", "median_time_to_vote_minutes")
+                  : null}
                 {renderSortableHeader("Input", "primary_input_method")}
                 {renderSortableHeader("Last Interaction", "last_interaction_datetime_utc")}
               </tr>
@@ -348,9 +354,11 @@ export function StudyNewStyleUserTable({ rows }: StudyNewStyleUserTableProps) {
                   <td className="px-3 py-2 align-top">
                     {formatDurationFromMinutes(row.median_time_to_next_caption_minutes)}
                   </td>
-                  <td className="px-3 py-2 align-top">
-                    {formatDurationFromMinutes(row.median_time_to_vote_minutes)}
-                  </td>
+                  {showMedianTimeToVote ? (
+                    <td className="px-3 py-2 align-top">
+                      {formatDurationFromMinutes(row.median_time_to_vote_minutes)}
+                    </td>
+                  ) : null}
                   <td className="px-3 py-2 align-top">{row.primary_input_method}</td>
                   <td className="whitespace-nowrap px-3 py-2 align-top">
                     {formatLastInteraction(row.last_interaction_datetime_utc)}

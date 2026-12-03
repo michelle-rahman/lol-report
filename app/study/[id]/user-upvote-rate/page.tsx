@@ -3,9 +3,12 @@ import { notFound } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { ReportLoadForm } from "@/components/report-load-form";
+import { SearchableStudySelect } from "@/components/searchable-study-select";
 import { StudyUserUpvoteRateTable } from "@/components/study-user-upvote-rate-table";
 import type { Database, Tables } from "@/src/types/supabase";
 import { createClient } from "@/utils/supabase/server";
+import { buildStudySearchOptions } from "@/utils/study-search-options";
+import { getStudyStatsEntryCounts } from "@/utils/supabase/study-stats";
 import {
   isPositiveStudyVote,
   type StudyCaptionVoteEventRow,
@@ -421,7 +424,15 @@ export default async function StudyUserUpvoteRatePage({
   }
 
   const supabase = await createClient();
-  const studies = await getStudies(supabase);
+  const [studies, statsEntryCounts] = await Promise.all([
+    getStudies(supabase),
+    getStudyStatsEntryCounts(supabase),
+  ]);
+  const studySearchOptions = buildStudySearchOptions(
+    studies,
+    statsEntryCounts,
+    getStudyLabel,
+  );
   const selectedStudy = studies.find((study) => study.id === requestedStudyId) ?? null;
   if (selectedStudy === null) {
     notFound();
@@ -473,21 +484,14 @@ export default async function StudyUserUpvoteRatePage({
               suffix: "user-upvote-rate",
             }}
           >
-            <label className="app-muted space-y-1 text-sm">
-              <span className="block">Study</span>
-              <select
-                name="studyId"
-                defaultValue={requestedStudyId.toString()}
-                disabled={studies.length === 0}
-                className="app-input h-9 min-w-80 rounded-md px-2 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {studies.map((study) => (
-                  <option key={study.id} value={study.id}>
-                    {getStudyLabel(study)}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <SearchableStudySelect
+              name="studyId"
+              label="Study"
+              options={studySearchOptions}
+              defaultValue={requestedStudyId.toString()}
+              disabled={studies.length === 0}
+              className="app-input h-9 w-full min-w-0 rounded-md px-2 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            />
           </ReportLoadForm>
           <p className="app-muted text-sm">Study window: {formatStudyWindow(selectedStudy)}</p>
           {studies.length === 0 ? (

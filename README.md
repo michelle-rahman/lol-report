@@ -90,3 +90,12 @@ In Supabase Auth URL Configuration, set the Site URL to the canonical production
 origin, `https://stats.humorstudy.org`. Keep the local callback URL for
 whichever dev port is used locally. This app does not use a Supabase
 service-role key; all Supabase requests should use the logged-in user's JWT.
+
+## Study selector statistics
+
+The study selector's entry-count filters use
+`supabase/migrations/20261117000000_study_stats_entry_counts.sql`. Apply that
+SQL to the target Supabase project in its SQL Editor. It counts vote and
+caption-navigation event rows for each study and only returns counts to
+superadmins. Study name/ID search continues to work before the migration is
+applied; the entry-count filter stays disabled until the function is available.

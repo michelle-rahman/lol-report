@@ -58,36 +58,71 @@ export default async function Home() {
     {
       title: "Study detail",
       description: "Review study vote details",
+      preview: [
+        "Total votes and the vote distribution",
+        "Vote timing summary",
+        "Caption-by-caption vote coverage",
+      ],
       href: latestStudyId ? `/study/${latestStudyId}/study-detail` : null,
     },
     {
       title: "Study engagement risk",
       description: "Find low-engagement raters",
+      preview: [
+        "Participation risk scores by user",
+        "Voting speed and agreement with the study consensus",
+        "Vote-pattern variety and polarity",
+      ],
       href: latestStudyId ? `/study/${latestStudyId}/engagement-risk` : null,
     },
     {
       title: "Study-to-study comparison",
       description: "Compare two studies",
+      preview: [
+        "Vote totals and weighted scores side by side",
+        "Caption coverage and shared captions",
+        "Differences between each study’s results",
+      ],
       href: "/reports/study-comparison",
     },
     {
       title: "Weekly humor study summary",
       description: "Track weekly study trends",
+      preview: [
+        "Weighted score across recent studies",
+        "Caption and vote volume by study",
+        "Votes per caption over time",
+      ],
       href: "/reports/weekly-study-summary",
     },
     {
       title: "Study voting span by user",
       description: "Review voting duration",
+      preview: [
+        "Time between each user’s first and last vote",
+        "Vote count and voting-span summary",
+        "A sortable breakdown by participant",
+      ],
       href: latestStudyId ? `/study/${latestStudyId}/vote-timing` : null,
     },
     {
       title: "Study upvote percentage by user",
       description: "Compare individual upvote rates",
+      preview: [
+        "Upvote percentage for each participant",
+        "Total votes and upvotes behind each rate",
+        "A ranked user breakdown",
+      ],
       href: latestStudyId ? `/study/${latestStudyId}/user-upvote-rate` : null,
     },
     {
       title: "Selected user report",
       description: "Analyze selected raters together",
+      preview: [
+        "Choose a subset of participants to analyze",
+        "Combined votes and upvote percentage for that group",
+        "Comparison with the study baseline and median vote time",
+      ],
       href: latestStudyId ? `/study/${latestStudyId}/selected-user-report` : null,
     },
   ];
@@ -185,7 +220,7 @@ export default async function Home() {
             className="app-panel rounded-3xl p-6 sm:p-8"
             aria-labelledby="report-options-heading"
           >
-            <div className="flex flex-wrap items-end justify-between gap-4">
+            <div className="space-y-4">
               <div>
                 <p className="app-kicker text-xs font-semibold uppercase tracking-[0.2em]">
                   Explore the data
@@ -202,38 +237,59 @@ export default async function Home() {
                   voted.
                 </p>
               </div>
-              <details className="group w-full sm:w-auto">
-                <summary className="app-button flex min-h-11 cursor-pointer list-none items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition marker:content-none">
+              <details className="group w-full">
+                <summary className="app-button flex min-h-11 w-full cursor-pointer list-none items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition marker:content-none">
                   Browse reports
                   <span className="text-xs transition group-open:rotate-180" aria-hidden="true">
                     &#9660;
                   </span>
                 </summary>
-                <div className="app-card mt-3 grid w-full gap-2 rounded-xl p-3 sm:w-[36rem] sm:grid-cols-2">
-                  {additionalReports.map((reportOption) =>
-                    reportOption.href ? (
-                      <Link
-                        key={reportOption.title}
-                        href={reportOption.href}
-                        className="app-button rounded-lg px-3 py-2 text-sm transition"
-                      >
-                        <span className="block font-medium">{reportOption.title}</span>
-                        <span className="app-muted mt-0.5 block text-xs">
-                          {reportOption.description}
-                        </span>
-                      </Link>
-                    ) : (
-                      <span
-                        key={reportOption.title}
-                        className="app-button cursor-not-allowed rounded-lg px-3 py-2 text-sm opacity-60"
-                      >
-                        <span className="block font-medium">{reportOption.title}</span>
-                        <span className="app-muted mt-0.5 block text-xs">
-                          {reportOption.description}
-                        </span>
-                      </span>
-                    ),
-                  )}
+                <div className="app-card mt-3 grid w-full items-start gap-3 rounded-xl p-4 sm:grid-cols-2 xl:grid-cols-3">
+                  {additionalReports.map((reportOption) => (
+                    <article
+                      key={reportOption.title}
+                      className="app-panel min-w-0 rounded-xl p-3"
+                    >
+                      {reportOption.href ? (
+                        <Link
+                          href={reportOption.href}
+                          className="block rounded-md text-sm transition hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
+                        >
+                          <span className="block font-semibold">{reportOption.title}</span>
+                          <span className="app-muted mt-0.5 block text-xs">
+                            {reportOption.description}
+                          </span>
+                        </Link>
+                      ) : (
+                        <div className="text-sm opacity-60">
+                          <span className="block font-semibold">{reportOption.title}</span>
+                          <span className="app-muted mt-0.5 block text-xs">
+                            {reportOption.description}
+                          </span>
+                        </div>
+                      )}
+
+                      <details className="group mt-3 border-t border-[var(--button-border)] pt-2">
+                        <summary className="app-button inline-flex cursor-pointer list-none items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition marker:content-none">
+                          Preview report
+                          <span
+                            className="text-[0.65rem] transition group-open:rotate-180"
+                            aria-hidden="true"
+                          >
+                            &#9660;
+                          </span>
+                        </summary>
+                        <div className="app-muted mt-2 rounded-lg bg-black/[0.04] p-3 text-xs dark:bg-white/[0.04]">
+                          <p className="font-semibold text-foreground">This report includes:</p>
+                          <ul className="mt-2 list-disc space-y-1 pl-4 leading-5">
+                            {reportOption.preview.map((previewItem) => (
+                              <li key={previewItem}>{previewItem}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      </details>
+                    </article>
+                  ))}
                 </div>
               </details>
             </div>

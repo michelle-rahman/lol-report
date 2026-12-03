@@ -12,9 +12,13 @@ import {
 } from "./caption-gallery-shared";
 
 import { ReportLoadForm } from "@/components/report-load-form";
+import { SearchableStudySelect } from "@/components/searchable-study-select";
 import type { Database, Tables } from "@/src/types/supabase";
 import { formatDurationFromMinutes } from "@/utils/format-duration";
 import { createClient } from "@/utils/supabase/server";
+import { buildStudySearchOptions } from "@/utils/study-search-options";
+import { getStudyStatsEntryCounts } from "@/utils/supabase/study-stats";
+import { hasRecordedStudyVoteTiming } from "@/utils/supabase/study-metric-availability";
 import {
   getStudyVoteValueLabel,
   isPositiveStudyVote,
@@ -782,7 +786,16 @@ export default async function StudyDetailPage({ params, searchParams }: StudyDet
   }
 
   const supabase = await createClient();
-  const studies = await getStudies(supabase);
+  const [studies, statsEntryCounts, hasGlobalVoteTimingStats] = await Promise.all([
+    getStudies(supabase),
+    getStudyStatsEntryCounts(supabase),
+    hasRecordedStudyVoteTiming(supabase),
+  ]);
+  const studySearchOptions = buildStudySearchOptions(
+    studies,
+    statsEntryCounts,
+    getStudyLabel,
+  );
   const selectedStudy = studies.find((study) => study.id === requestedStudyId) ?? null;
   if (selectedStudy === null) {
     notFound();
@@ -838,8 +851,10 @@ export default async function StudyDetailPage({ params, searchParams }: StudyDet
           </div>
           <p className="app-muted text-sm">
             A study-level vote summary with overall volume, vote mix, and caption-by-caption vote
-            coverage. The vote-time distribution chart recalculates every metric using only vote
-            events whose time to vote falls inside the selected window.
+            coverage.
+            {hasGlobalVoteTimingStats
+              ? " The vote-time distribution chart recalculates metrics using only vote events whose time to vote falls inside the selected window."
+              : ""}
           </p>
           <ReportLoadForm
             disabled={studies.length === 0}
@@ -850,34 +865,29 @@ export default async function StudyDetailPage({ params, searchParams }: StudyDet
               suffix: "study-detail",
             }}
           >
-            <label className="app-muted space-y-1 text-sm">
-              <span className="block">Study</span>
-              <select
-                name="studyId"
-                defaultValue={requestedStudyId.toString()}
-                disabled={studies.length === 0}
-                className="app-input h-9 min-w-80 rounded-md px-2 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {studies.map((study) => (
-                  <option key={study.id} value={study.id}>
-                    {getStudyLabel(study)}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <SearchableStudySelect
+              name="studyId"
+              label="Study"
+              options={studySearchOptions}
+              defaultValue={requestedStudyId.toString()}
+              disabled={studies.length === 0}
+              className="app-input h-9 w-full min-w-0 rounded-md px-2 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            />
           </ReportLoadForm>
           <p className="app-muted text-sm">Study window: {formatStudyWindow(selectedStudy)}</p>
-          <StudyDetailVoteTimeFilter
-            distributionRows={voteTimeFilter.vote_time_distribution_rows}
-            availableMinVoteSecond={voteTimeFilter.available_min_vote_second}
-            availableMaxVoteSecond={voteTimeFilter.available_max_vote_second}
-            selectedMinVoteSecond={voteTimeFilter.selected_min_vote_second}
-            selectedMaxVoteSecond={voteTimeFilter.selected_max_vote_second}
-            timedVoteCount={voteTimeFilter.timed_vote_count}
-            filteredVoteCount={voteTimeFilter.filtered_vote_rows.length}
-            untimedVoteCount={voteTimeFilter.untimed_vote_count}
-            hasInvalidSelection={voteTimeFilter.has_invalid_selection}
-          />
+          {hasGlobalVoteTimingStats ? (
+            <StudyDetailVoteTimeFilter
+              distributionRows={voteTimeFilter.vote_time_distribution_rows}
+              availableMinVoteSecond={voteTimeFilter.available_min_vote_second}
+              availableMaxVoteSecond={voteTimeFilter.available_max_vote_second}
+              selectedMinVoteSecond={voteTimeFilter.selected_min_vote_second}
+              selectedMaxVoteSecond={voteTimeFilter.selected_max_vote_second}
+              timedVoteCount={voteTimeFilter.timed_vote_count}
+              filteredVoteCount={voteTimeFilter.filtered_vote_rows.length}
+              untimedVoteCount={voteTimeFilter.untimed_vote_count}
+              hasInvalidSelection={voteTimeFilter.has_invalid_selection}
+            />
+          ) : null}
         </header>
 
         <section className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
@@ -920,14 +930,16 @@ export default async function StudyDetailPage({ params, searchParams }: StudyDet
               with at least one vote
             </p>
           </article>
-          <article className="app-card rounded-xl p-4">
-            <p className="app-kicker text-xs font-semibold uppercase tracking-wide">
-              Median Time to Vote
-            </p>
-            <p className="mt-2 text-2xl font-semibold">
-              {formatDurationFromMinutes(report.median_time_to_vote_minutes)}
-            </p>
-          </article>
+          {hasGlobalVoteTimingStats ? (
+            <article className="app-card rounded-xl p-4">
+              <p className="app-kicker text-xs font-semibold uppercase tracking-wide">
+                Median Time to Vote
+              </p>
+              <p className="mt-2 text-2xl font-semibold">
+                {formatDurationFromMinutes(report.median_time_to_vote_minutes)}
+              </p>
+            </article>
+          ) : null}
           <article className="app-card rounded-xl p-4">
             <p className="app-kicker text-xs font-semibold uppercase tracking-wide">
               Didn&apos;t Get It %

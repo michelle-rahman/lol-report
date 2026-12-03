@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { ReportLoadForm } from "@/components/report-load-form";
+import { SearchableStudySelect } from "@/components/searchable-study-select";
 import {
   SelectedUserReportControls,
   type SelectedUserReportControlOption,
@@ -13,6 +14,9 @@ import {
 } from "@/components/study-user-upvote-rate-table";
 import type { Database, Tables } from "@/src/types/supabase";
 import { createClient } from "@/utils/supabase/server";
+import { buildStudySearchOptions } from "@/utils/study-search-options";
+import { getStudyStatsEntryCounts } from "@/utils/supabase/study-stats";
+import { hasRecordedStudyVoteTiming } from "@/utils/supabase/study-metric-availability";
 import {
   isPositiveStudyVote,
   type StudyCaptionVoteEventRow,
@@ -462,7 +466,16 @@ export default async function SelectedUserReportPage({
   }
 
   const supabase = await createClient();
-  const studies = await getStudies(supabase);
+  const [studies, statsEntryCounts, hasGlobalVoteTimingStats] = await Promise.all([
+    getStudies(supabase),
+    getStudyStatsEntryCounts(supabase),
+    hasRecordedStudyVoteTiming(supabase),
+  ]);
+  const studySearchOptions = buildStudySearchOptions(
+    studies,
+    statsEntryCounts,
+    getStudyLabel,
+  );
   const selectedStudy = studies.find((study) => study.id === requestedStudyId) ?? null;
   if (selectedStudy === null) {
     notFound();
@@ -557,7 +570,7 @@ export default async function SelectedUserReportPage({
           </div>
           <p className="app-muted text-sm">
             Start with no users selected, then add voters to calculate a combined upvote
-            percentage and median caption screen time for just that subset of the study.
+            percentage for just that subset of the study.
           </p>
           <p className="app-muted text-sm">
             Selected upvote percentage = <code>selected upvotes / selected votes</code>. This is a
@@ -573,21 +586,14 @@ export default async function SelectedUserReportPage({
               suffix: "selected-user-report",
             }}
           >
-            <label className="app-muted space-y-1 text-sm">
-              <span className="block">Study</span>
-              <select
-                name="studyId"
-                defaultValue={requestedStudyId.toString()}
-                disabled={studies.length === 0}
-                className="app-input h-9 min-w-80 rounded-md px-2 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {studies.map((study) => (
-                  <option key={study.id} value={study.id}>
-                    {getStudyLabel(study)}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <SearchableStudySelect
+              name="studyId"
+              label="Study"
+              options={studySearchOptions}
+              defaultValue={requestedStudyId.toString()}
+              disabled={studies.length === 0}
+              className="app-input h-9 w-full min-w-0 rounded-md px-2 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            />
             <input type="hidden" name="userId" value="" />
           </ReportLoadForm>
           <p className="app-muted text-sm">Study window: {formatStudyWindow(selectedStudy)}</p>
@@ -643,17 +649,19 @@ export default async function SelectedUserReportPage({
                   Study baseline: {formatPercent(report.weighted_upvote_percentage)}
                 </p>
               </article>
-              <article className="app-card rounded-xl p-4">
-                <p className="app-kicker text-xs font-semibold uppercase tracking-wide">
-                  Median Caption Time
-                </p>
-                <p className="mt-2 text-2xl font-semibold">
-                  {formatDurationFromMinutes(selectedMedianTimeToVoteMinutes)}
-                </p>
-                <p className="app-muted mt-1 text-xs">
-                  Study median: {formatDurationFromMinutes(report.median_time_to_vote_minutes)}
-                </p>
-              </article>
+              {hasGlobalVoteTimingStats ? (
+                <article className="app-card rounded-xl p-4">
+                  <p className="app-kicker text-xs font-semibold uppercase tracking-wide">
+                    Median Caption Time
+                  </p>
+                  <p className="mt-2 text-2xl font-semibold">
+                    {formatDurationFromMinutes(selectedMedianTimeToVoteMinutes)}
+                  </p>
+                  <p className="app-muted mt-1 text-xs">
+                    Study median: {formatDurationFromMinutes(report.median_time_to_vote_minutes)}
+                  </p>
+                </article>
+              ) : null}
             </section>
 
             <section className="space-y-2">
@@ -663,7 +671,10 @@ export default async function SelectedUserReportPage({
                   The selected users currently have no votes recorded in this study.
                 </p>
               ) : null}
-              <StudyUserUpvoteRateTable rows={selectedUserSummaries} showMedianTimeToVote />
+              <StudyUserUpvoteRateTable
+                rows={selectedUserSummaries}
+                showMedianTimeToVote={hasGlobalVoteTimingStats}
+              />
             </section>
           </>
         ) : (
