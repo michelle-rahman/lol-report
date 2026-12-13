@@ -2,8 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-import { ReportLoadForm } from "@/components/report-load-form";
-import { SearchableStudySelect } from "@/components/searchable-study-select";
+import { StudyDetailStudyFilter } from "@/components/study-detail-study-filter";
 import {
   SelectedUserReportControls,
   type SelectedUserReportControlOption,
@@ -16,7 +15,6 @@ import type { Database, Tables } from "@/src/types/supabase";
 import { createClient } from "@/utils/supabase/server";
 import { buildStudySearchOptions } from "@/utils/study-search-options";
 import { getStudyStatsEntryCounts } from "@/utils/supabase/study-stats";
-import { hasRecordedStudyVoteTiming } from "@/utils/supabase/study-metric-availability";
 import {
   isPositiveStudyVote,
   type StudyCaptionVoteEventRow,
@@ -466,10 +464,9 @@ export default async function SelectedUserReportPage({
   }
 
   const supabase = await createClient();
-  const [studies, statsEntryCounts, hasGlobalVoteTimingStats] = await Promise.all([
+  const [studies, statsEntryCounts] = await Promise.all([
     getStudies(supabase),
     getStudyStatsEntryCounts(supabase),
-    hasRecordedStudyVoteTiming(supabase),
   ]);
   const studySearchOptions = buildStudySearchOptions(
     studies,
@@ -485,6 +482,9 @@ export default async function SelectedUserReportPage({
   const voteRows = await getVotesByStudyCaptionMappingId(
     supabase,
     [...new Set(mappings.map((mapping) => mapping.id))],
+  );
+  const hasStudyVoteTiming = voteRows.some(
+    (vote) => vote.time_to_vote_ms !== null && vote.time_to_vote_ms >= 0,
   );
   const selectedProfileIds = getUniqueStringValues(params.userId);
   const uniqueProfileIds = [...new Set([...voteRows.map((vote) => vote.profile_id), ...selectedProfileIds])];
@@ -551,8 +551,9 @@ export default async function SelectedUserReportPage({
       : roundNumber(computeMedian(selectedVoteTimesMinutes) ?? 0);
 
   return (
-    <main className="page-shell min-h-screen p-6 text-foreground">
-      <section className="app-panel mx-auto w-full max-w-7xl space-y-6 rounded-2xl p-6">
+    <main className="page-shell min-h-screen px-4 py-6 text-foreground sm:p-6">
+      <StudyDetailStudyFilter options={studySearchOptions} selectedStudyId={selectedStudy.id} studyRouteSuffix="selected-user-report" showVoteTimeFilter={false}>
+      <section className="app-panel min-w-0 space-y-6 rounded-2xl p-5 sm:p-6">
         <header className="space-y-2">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -577,25 +578,6 @@ export default async function SelectedUserReportPage({
             weighted rate across the chosen users, not a simple average of their individual
             percentages.
           </p>
-          <ReportLoadForm
-            disabled={studies.length === 0}
-            className="flex flex-wrap items-end gap-3"
-            pathBuilder={{
-              fieldName: "studyId",
-              prefix: "/study",
-              suffix: "selected-user-report",
-            }}
-          >
-            <SearchableStudySelect
-              name="studyId"
-              label="Study"
-              options={studySearchOptions}
-              defaultValue={requestedStudyId.toString()}
-              disabled={studies.length === 0}
-              className="app-input h-9 w-full min-w-0 rounded-md px-2 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-60"
-            />
-            <input type="hidden" name="userId" value="" />
-          </ReportLoadForm>
           <p className="app-muted text-sm">Study window: {formatStudyWindow(selectedStudy)}</p>
           {studies.length === 0 ? (
             <p className="text-sm text-amber-700 dark:text-amber-300">
@@ -649,19 +631,27 @@ export default async function SelectedUserReportPage({
                   Study baseline: {formatPercent(report.weighted_upvote_percentage)}
                 </p>
               </article>
-              {hasGlobalVoteTimingStats ? (
-                <article className="app-card rounded-xl p-4">
-                  <p className="app-kicker text-xs font-semibold uppercase tracking-wide">
-                    Median Caption Time
-                  </p>
-                  <p className="mt-2 text-2xl font-semibold">
-                    {formatDurationFromMinutes(selectedMedianTimeToVoteMinutes)}
-                  </p>
-                  <p className="app-muted mt-1 text-xs">
-                    Study median: {formatDurationFromMinutes(report.median_time_to_vote_minutes)}
-                  </p>
-                </article>
-              ) : null}
+              <article className="app-card rounded-xl p-4">
+                <p className="app-kicker text-xs font-semibold uppercase tracking-wide">
+                  Median Caption Time
+                </p>
+                <p className="mt-2 text-2xl font-semibold">
+                  {hasStudyVoteTiming
+                    ? selectedMedianTimeToVoteMinutes === null
+                      ? "No timed votes"
+                      : formatDurationFromMinutes(selectedMedianTimeToVoteMinutes)
+                    : report.total_votes > 0
+                      ? "Not collected"
+                      : "No votes"}
+                </p>
+                <p className="app-muted mt-1 text-xs">
+                  {hasStudyVoteTiming
+                    ? "Study median: " + formatDurationFromMinutes(report.median_time_to_vote_minutes)
+                    : report.total_votes > 0
+                      ? "Vote timing wasn’t collected for this study."
+                      : "No votes were recorded in this study."}
+                </p>
+              </article>
             </section>
 
             <section className="space-y-2">
@@ -673,7 +663,7 @@ export default async function SelectedUserReportPage({
               ) : null}
               <StudyUserUpvoteRateTable
                 rows={selectedUserSummaries}
-                showMedianTimeToVote={hasGlobalVoteTimingStats}
+                showMedianTimeToVote={hasStudyVoteTiming}
               />
             </section>
           </>
@@ -690,6 +680,7 @@ export default async function SelectedUserReportPage({
           </article>
         )}
       </section>
+      </StudyDetailStudyFilter>
     </main>
   );
 }

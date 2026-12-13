@@ -11,14 +11,12 @@ import {
   type VoteDistributionRow,
 } from "./caption-gallery-shared";
 
-import { ReportLoadForm } from "@/components/report-load-form";
-import { SearchableStudySelect } from "@/components/searchable-study-select";
+import { StudyDetailStudyFilter } from "@/components/study-detail-study-filter";
 import type { Database, Tables } from "@/src/types/supabase";
 import { formatDurationFromMinutes } from "@/utils/format-duration";
 import { createClient } from "@/utils/supabase/server";
 import { buildStudySearchOptions } from "@/utils/study-search-options";
 import { getStudyStatsEntryCounts } from "@/utils/supabase/study-stats";
-import { hasRecordedStudyVoteTiming } from "@/utils/supabase/study-metric-availability";
 import {
   getStudyVoteValueLabel,
   isPositiveStudyVote,
@@ -70,7 +68,7 @@ type ImageSummary = Pick<Tables<"images">, "id" | "url" | "image_description">;
 
 type StudyVoteRow = Pick<
   StudyCaptionVoteEventRow,
-  "caption_id" | "profile_id" | "vote_value" | "time_to_vote_ms" | "created_datetime_utc"
+  "id" | "caption_id" | "profile_id" | "vote_value" | "time_to_vote_ms" | "created_datetime_utc"
 >;
 
 type SupabaseQueryResult<TRow> = {
@@ -614,21 +612,100 @@ const getVotesByStudyCaptionMappingId = async (
     return [];
   }
 
-  return fetchRowsWithAdaptiveChunks<StudyVoteRow>({
-    ids: studyCaptionMappingIds.map(String),
-    contextLabel: "study caption vote events",
-    runQuery: async (chunk, from, to) =>
-      (await supabase
-        .from("study_caption_vote_events")
-        .select("caption_id, profile_id, vote_value, time_to_vote_ms, created_datetime_utc")
-        .in(
-          "study_caption_mapping_id",
-          chunk.map((value) => Number.parseInt(value, 10)),
-        )
-        .order("created_datetime_utc", { ascending: true })
-        .order("id", { ascending: true })
-        .range(from, to)) as SupabaseQueryResult<StudyVoteRow>,
-  });
+  const fetchChunk = async (mappingIdChunk: number[]): Promise<StudyVoteRow[]> => {
+    const { count, error: countError } = await supabase
+      .from("study_caption_vote_events")
+      .select("id", { count: "exact", head: true })
+      .in("study_caption_mapping_id", mappingIdChunk);
+
+    if (countError) {
+      throw new Error(`Unable to count study vote events: ${countError.message}`);
+    }
+
+    const ranges = Array.from(
+      { length: Math.ceil((count ?? 0) / QUERY_PAGE_SIZE) },
+      (_, index) => ({
+        from: index * QUERY_PAGE_SIZE,
+        to: Math.min((index + 1) * QUERY_PAGE_SIZE, count ?? 0) - 1,
+      }),
+    );
+    const chunkRows: StudyVoteRow[] = [];
+
+    for (const rangeBatch of chunkArray(ranges, 5)) {
+      const pageRows = await Promise.all(
+        rangeBatch.map(async ({ from, to }) => {
+          for (let attempt = 1; attempt <= QUERY_RETRY_ATTEMPTS; attempt += 1) {
+            try {
+              const { data, error } = await supabase
+                .from("study_caption_vote_events")
+                .select("id, caption_id, profile_id, vote_value, time_to_vote_ms, created_datetime_utc")
+                .in("study_caption_mapping_id", mappingIdChunk)
+                .order("created_datetime_utc", { ascending: true })
+                .order("id", { ascending: true })
+                .range(from, to);
+
+              if (error) throw new Error(error.message);
+              return data ?? [];
+            } catch (error) {
+              const message = error instanceof Error ? error.message : "Unknown query error";
+              if (!isLikelyTransientFetchError(message) || attempt === QUERY_RETRY_ATTEMPTS) {
+                throw new Error(`Unable to load study caption vote events: ${message}`);
+              }
+              await wait(QUERY_RETRY_BASE_DELAY_MS * attempt);
+            }
+          }
+
+          return [];
+        }),
+      );
+
+      chunkRows.push(...pageRows.flat());
+    }
+
+    return chunkRows;
+  };
+
+  const chunkRows = await Promise.all(
+    chunkArray(studyCaptionMappingIds, QUERY_CHUNK_SIZE).map(fetchChunk),
+  );
+
+  return chunkRows
+    .flat()
+    .sort((left, right) =>
+      left.created_datetime_utc.localeCompare(right.created_datetime_utc) || left.id - right.id,
+    );
+};
+
+const getStudiesWithVoteTiming = async (
+  supabase: SupabaseClient<Database>,
+  studyIds: number[],
+): Promise<Set<number>> => {
+  const studiesWithVoteTiming = new Set<number>();
+  for (const studyIdBatch of chunkArray(studyIds, 64)) {
+    const results = await Promise.all(
+      studyIdBatch.map(async (studyId) => {
+        const { data, error } = await supabase
+          .from("study_caption_vote_events")
+          .select("id, study_caption_mappings!inner(study_id)")
+          .eq("study_caption_mappings.study_id", studyId)
+          .not("time_to_vote_ms", "is", null)
+          .gte("time_to_vote_ms", 0)
+          .limit(1);
+
+        if (error) {
+          throw new Error(`Unable to check vote timing availability: ${error.message}`);
+        }
+
+        return data && data.length > 0 ? studyId : null;
+      }),
+    );
+
+    for (const studyId of results) {
+      if (studyId !== null) studiesWithVoteTiming.add(studyId);
+    }
+  }
+
+  return studiesWithVoteTiming;
 };
 
 const buildStudyDetailReport = ({
@@ -786,20 +863,37 @@ export default async function StudyDetailPage({ params, searchParams }: StudyDet
   }
 
   const supabase = await createClient();
-  const [studies, statsEntryCounts, hasGlobalVoteTimingStats] = await Promise.all([
+  const [studies, statsEntryCounts] = await Promise.all([
     getStudies(supabase),
     getStudyStatsEntryCounts(supabase),
-    hasRecordedStudyVoteTiming(supabase),
   ]);
+  const studiesWithVoteTiming = await getStudiesWithVoteTiming(
+    supabase,
+    studies.map((study) => study.id),
+  );
+  const studyDatesById = new Map(
+    studies.map((study) => [study.id, {
+      startDateTimeUtc: study.start_datetime_utc,
+      endDateTimeUtc: study.end_datetime_utc,
+    }]),
+  );
   const studySearchOptions = buildStudySearchOptions(
     studies,
     statsEntryCounts,
     getStudyLabel,
-  );
+  ).map((option) => ({
+    ...option,
+    startDateTimeUtc: studyDatesById.get(option.id)?.startDateTimeUtc ?? null,
+    endDateTimeUtc: studyDatesById.get(option.id)?.endDateTimeUtc ?? null,
+    hasVoteTiming: studiesWithVoteTiming.has(option.id),
+  }));
   const selectedStudy = studies.find((study) => study.id === requestedStudyId) ?? null;
   if (selectedStudy === null) {
     notFound();
   }
+  const selectedStudyTitle = selectedStudy.slug
+    ?? selectedStudy.description
+    ?? `Study ${selectedStudy.id}`;
 
   const mappings = await getStudyCaptionMappings(supabase, [requestedStudyId]);
   const captionIds = [...new Set(mappings.map((mapping) => mapping.caption_id))];
@@ -821,6 +915,7 @@ export default async function StudyDetailPage({ params, searchParams }: StudyDet
     rawMinVoteMs: query.minVoteMs,
     rawMaxVoteMs: query.maxVoteMs,
   });
+  const hasStudyVoteTiming = voteTimeFilter.timed_vote_count > 0;
   const report = buildStudyDetailReport({
     study: selectedStudy,
     captionIds,
@@ -828,74 +923,53 @@ export default async function StudyDetailPage({ params, searchParams }: StudyDet
     imagesById,
     voteRows: voteTimeFilter.filtered_vote_rows,
   });
-  const didntGetItShare =
-    report.vote_distribution_rows.find((row) => row.vote_value === "didnt get it")?.percentage ?? 0;
-
   return (
-    <main className="page-shell min-h-screen p-6 text-foreground">
-      <section className="app-panel mx-auto w-full max-w-7xl space-y-6 rounded-2xl p-6">
-        <header className="space-y-2">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <p className="app-kicker text-xs font-semibold uppercase tracking-[0.24em]">
-                Humor Study Stats
-              </p>
-              <h1 className="text-2xl font-semibold">Study Detail</h1>
-            </div>
-            <Link
-              href="/"
-              className="app-button inline-flex rounded-lg px-3 py-2 text-sm font-medium transition"
-            >
-              Home
-            </Link>
-          </div>
-          <p className="app-muted text-sm">
-            A study-level vote summary with overall volume, vote mix, and caption-by-caption vote
-            coverage.
-            {hasGlobalVoteTimingStats
-              ? " The vote-time distribution chart recalculates metrics using only vote events whose time to vote falls inside the selected window."
-              : ""}
-          </p>
-          <ReportLoadForm
-            disabled={studies.length === 0}
-            className="flex flex-wrap items-end gap-3"
-            pathBuilder={{
-              fieldName: "studyId",
-              prefix: "/study",
-              suffix: "study-detail",
-            }}
-          >
-            <SearchableStudySelect
-              name="studyId"
-              label="Study"
-              options={studySearchOptions}
-              defaultValue={requestedStudyId.toString()}
-              disabled={studies.length === 0}
-              className="app-input h-9 w-full min-w-0 rounded-md px-2 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-60"
-            />
-          </ReportLoadForm>
-          <p className="app-muted text-sm">Study window: {formatStudyWindow(selectedStudy)}</p>
-          {hasGlobalVoteTimingStats ? (
-            <StudyDetailVoteTimeFilter
-              distributionRows={voteTimeFilter.vote_time_distribution_rows}
-              availableMinVoteSecond={voteTimeFilter.available_min_vote_second}
-              availableMaxVoteSecond={voteTimeFilter.available_max_vote_second}
-              selectedMinVoteSecond={voteTimeFilter.selected_min_vote_second}
-              selectedMaxVoteSecond={voteTimeFilter.selected_max_vote_second}
-              timedVoteCount={voteTimeFilter.timed_vote_count}
-              filteredVoteCount={voteTimeFilter.filtered_vote_rows.length}
-              untimedVoteCount={voteTimeFilter.untimed_vote_count}
-              hasInvalidSelection={voteTimeFilter.has_invalid_selection}
-            />
-          ) : null}
-        </header>
+    <main className="page-shell min-h-screen px-4 py-6 text-foreground sm:p-6">
+      <StudyDetailStudyFilter options={studySearchOptions} selectedStudyId={selectedStudy.id}>
+        <>
+          <section className="app-panel rounded-2xl p-5 sm:p-6">
+            <header className="space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="app-kicker text-xs font-semibold uppercase tracking-[0.24em]">
+                    Study Detail
+                  </p>
+                  <h1 className="mt-1 break-words text-2xl font-semibold sm:text-3xl">
+                    {selectedStudyTitle}
+                  </h1>
+                  <p className="app-muted mt-1 text-sm">
+                    Study {selectedStudy.id} · {formatStudyWindow(selectedStudy)}
+                  </p>
+                </div>
+                <Link
+                  href="/"
+                  className="app-button inline-flex rounded-lg px-3 py-2 text-sm font-medium transition"
+                >
+                  Home
+                </Link>
+              </div>
+            </header>
+          </section>
 
-        <section className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-          <article className="app-card app-stat-card-teal rounded-xl p-4">
+          {!hasStudyVoteTiming ? (
+            <aside
+              role="status"
+              className="rounded-xl border border-amber-300/70 bg-amber-100/80 px-4 py-3 text-amber-950 shadow-sm dark:border-amber-300/30 dark:bg-amber-300/10 dark:text-amber-100"
+            >
+              <p className="text-sm font-semibold">Vote time wasn’t logged for this study.</p>
+              <p className="mt-1 text-sm opacity-90">
+                To find studies with vote time data, turn on “Only studies with vote time data” in the study search panel.
+              </p>
+            </aside>
+          ) : null}
+
+          <section className="app-panel space-y-6 rounded-2xl p-5 sm:p-6">
+          <section className="grid gap-3 md:grid-cols-2 xl:grid-cols-6">
+          <article className="app-card app-stat-card-teal rounded-xl p-5 sm:p-6 xl:col-span-2">
             <p className="app-kicker text-xs font-semibold uppercase tracking-wide">
               Total Votes
             </p>
-            <p className="mt-2 text-2xl font-semibold">{report.total_votes.toLocaleString()}</p>
+            <p className="mt-2 text-4xl font-semibold sm:text-5xl">{report.total_votes.toLocaleString()}</p>
           </article>
           <article className="app-card app-stat-card-amber rounded-xl p-4">
             <p className="app-kicker text-xs font-semibold uppercase tracking-wide">
@@ -930,23 +1004,52 @@ export default async function StudyDetailPage({ params, searchParams }: StudyDet
               with at least one vote
             </p>
           </article>
-          {hasGlobalVoteTimingStats ? (
-            <article className="app-card rounded-xl p-4">
-              <p className="app-kicker text-xs font-semibold uppercase tracking-wide">
-                Median Time to Vote
-              </p>
-              <p className="mt-2 text-2xl font-semibold">
-                {formatDurationFromMinutes(report.median_time_to_vote_minutes)}
-              </p>
-            </article>
-          ) : null}
           <article className="app-card rounded-xl p-4">
             <p className="app-kicker text-xs font-semibold uppercase tracking-wide">
-              Didn&apos;t Get It %
+              Median Time to Vote
             </p>
-            <p className="mt-2 text-2xl font-semibold">{formatPercent(didntGetItShare)}</p>
+            <p className="mt-2 text-2xl font-semibold">
+              {voteRows.length === 0
+                ? "No votes"
+                : !hasStudyVoteTiming
+                  ? "N/A"
+                  : report.median_time_to_vote_minutes === null
+                    ? "No matching votes"
+                    : formatDurationFromMinutes(report.median_time_to_vote_minutes)}
+            </p>
+            {voteRows.length > 0 && !hasStudyVoteTiming ? (
+              <p className="app-muted mt-1 text-xs">Vote timing wasn’t collected for this study.</p>
+            ) : null}
           </article>
-        </section>
+          </section>
+
+          {hasStudyVoteTiming ? (
+            <StudyDetailVoteTimeFilter
+              distributionRows={voteTimeFilter.vote_time_distribution_rows}
+              availableMinVoteSecond={voteTimeFilter.available_min_vote_second}
+              availableMaxVoteSecond={voteTimeFilter.available_max_vote_second}
+              selectedMinVoteSecond={voteTimeFilter.selected_min_vote_second}
+              selectedMaxVoteSecond={voteTimeFilter.selected_max_vote_second}
+              timedVoteCount={voteTimeFilter.timed_vote_count}
+              filteredVoteCount={voteTimeFilter.filtered_vote_rows.length}
+              untimedVoteCount={voteTimeFilter.untimed_vote_count}
+              hasInvalidSelection={voteTimeFilter.has_invalid_selection}
+            />
+          ) : (
+            <section className="app-panel space-y-3 rounded-xl p-5 sm:p-6">
+              <header>
+                <p className="app-kicker text-xs font-semibold uppercase tracking-[0.2em]">
+                  Vote Duration Filter
+                </p>
+                <h2 className="mt-1 text-lg font-semibold">Vote-time histogram</h2>
+              </header>
+              <p className="app-muted rounded-xl border border-[var(--button-border)] px-4 py-3 text-sm">
+                {voteRows.length > 0
+                  ? "Vote timing wasn’t collected for this study, so there is no vote-time histogram."
+                  : "There are no votes to show in a vote-time histogram."}
+              </p>
+            </section>
+          )}
 
         <section className="space-y-3">
           <div>
@@ -984,6 +1087,8 @@ export default async function StudyDetailPage({ params, searchParams }: StudyDet
 
         <StudyDetailCaptionGallery captionRows={report.caption_rows} />
       </section>
+        </>
+      </StudyDetailStudyFilter>
     </main>
   );
 }

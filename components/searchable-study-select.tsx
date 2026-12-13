@@ -6,6 +6,10 @@ export type SearchableStudyOption = {
   id: number;
   label: string;
   statsEntryCount: number | null;
+  startDateTimeUtc?: string | null;
+  endDateTimeUtc?: string | null;
+  hasVoteTiming?: boolean;
+  hasNavigationTiming?: boolean;
 };
 
 type SearchableStudySelectProps = {

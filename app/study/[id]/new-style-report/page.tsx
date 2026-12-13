@@ -3,24 +3,17 @@ import { notFound } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { LocalStudyWindow } from "@/components/local-study-window";
-import { ReportLoadForm } from "@/components/report-load-form";
-import { SearchableStudySelect } from "@/components/searchable-study-select";
-import {
-  StudyNewStyleCaptionBreakdown,
-  StudyNewStyleUserTable,
-  type StudyNewStyleCaptionTableRow,
-  type StudyNewStyleUserTableRow,
-} from "@/components/study-new-style-report-tables";
+import { MetricStatCard } from "@/components/metric-stat-card";
+import { StudyDetailStudyFilter } from "@/components/study-detail-study-filter";
 import type { Database, Tables } from "@/src/types/supabase";
 import { formatDurationFromMinutes } from "@/utils/format-duration";
 import { createClient } from "@/utils/supabase/server";
+import { isPositiveStudyVote } from "@/utils/study-vote-events";
 import { buildStudySearchOptions } from "@/utils/study-search-options";
 import { getStudyStatsEntryCounts } from "@/utils/supabase/study-stats";
-import { hasRecordedStudyVoteTiming } from "@/utils/supabase/study-metric-availability";
 
 const NEW_STYLE_MIN_STUDY_ID = 7;
-const DEFAULT_MIN_USER_NAVIGATION_EVENTS = 1;
-const MAX_MIN_USER_NAVIGATION_EVENTS = 10000;
+const OVERVIEW_INCLUDED_VOTER_MIN_VOTES = 10;
 const QUERY_CHUNK_SIZE = 120;
 const MIN_QUERY_CHUNK_SIZE = 1;
 const QUERY_RETRY_ATTEMPTS = 3;
@@ -28,15 +21,46 @@ const QUERY_RETRY_BASE_DELAY_MS = 150;
 const QUERY_PAGE_SIZE = 1000;
 const MS_PER_MINUTE = 1000 * 60;
 
-type NewStyleReportSearchParams = Promise<{
-  minUserNavigationEvents?: string;
-}>;
-
 type NewStyleReportPageProps = {
   params: Promise<{
     id: string;
   }>;
-  searchParams: NewStyleReportSearchParams;
+  searchParams: Promise<{ latest?: string }>;
+};
+
+type StudySearchSummary = Pick<Tables<"studies">, "id" | "slug" | "description" | "start_datetime_utc" | "end_datetime_utc" | "created_datetime_utc">;
+
+const getStudySearchSummaries = async (supabase: SupabaseClient<Database>): Promise<StudySearchSummary[]> => {
+  const { data, error } = await supabase
+    .from("studies")
+    .select("id, slug, description, start_datetime_utc, end_datetime_utc, created_datetime_utc")
+    .gte("id", NEW_STYLE_MIN_STUDY_ID)
+    .order("id", { ascending: false });
+  if (error) throw new Error(`Unable to load studies: ${error.message}`);
+  return data ?? [];
+};
+
+const getStudySearchTimingAvailability = async (supabase: SupabaseClient<Database>, studies: StudySearchSummary[]) => {
+  const hasVoteTiming = new Set<number>();
+  const hasNavigationTiming = new Set<number>();
+  const batchSize = 32;
+  for (let start = 0; start < studies.length; start += batchSize) {
+    const batch = studies.slice(start, start + batchSize);
+    const availability = await Promise.all(batch.map(async (study) => {
+      const [navigation, votes] = await Promise.all([
+        supabase.from("study_caption_navigation_events").select("id, study_caption_mappings!inner(study_id)").eq("study_caption_mappings.study_id", study.id).gte("time_to_next_caption_ms", 0).limit(1),
+        supabase.from("study_caption_vote_events").select("id, study_caption_mappings!inner(study_id)").eq("study_caption_mappings.study_id", study.id).not("time_to_vote_ms", "is", null).gte("time_to_vote_ms", 0).limit(1),
+      ]);
+      if (navigation.error) throw new Error(`Unable to check navigation timing: ${navigation.error.message}`);
+      if (votes.error) throw new Error(`Unable to check vote timing: ${votes.error.message}`);
+      return { id: study.id, hasNavigationTiming: Boolean(navigation.data?.length), hasVoteTiming: Boolean(votes.data?.length) };
+    }));
+    for (const study of availability) {
+      if (study.hasNavigationTiming) hasNavigationTiming.add(study.id);
+      if (study.hasVoteTiming) hasVoteTiming.add(study.id);
+    }
+  }
+  return { hasVoteTiming, hasNavigationTiming };
 };
 
 type StudySummary = Pick<
@@ -54,20 +78,12 @@ type StudyCaptionMappingRow = Pick<
   "id" | "study_id" | "caption_id"
 >;
 
-type CaptionSummary = Pick<Tables<"captions">, "id" | "content" | "image_id">;
-
-type ImageSummary = Pick<Tables<"images">, "id" | "url" | "image_description">;
-
 type StudyCaptionNavigationEventRow = Pick<
   Tables<"study_caption_navigation_events">,
-  | "id"
   | "profile_id"
-  | "caption_id"
   | "study_caption_mapping_id"
   | "time_to_next_caption_ms"
-  | "input_method"
   | "session_id"
-  | "created_datetime_utc"
 >;
 
 type StudyCaptionVoteEventRow = Pick<
@@ -77,54 +93,34 @@ type StudyCaptionVoteEventRow = Pick<
   | "caption_id"
   | "study_caption_mapping_id"
   | "time_to_vote_ms"
-  | "input_method"
   | "session_id"
   | "created_datetime_utc"
+  | "vote_value"
 >;
-
-type ProfileSummary = Pick<Tables<"profiles">, "id" | "email" | "first_name" | "last_name">;
 
 type SupabaseQueryResult<TRow> = {
   data: TRow[] | null;
   error: { message: string } | null;
 };
 
-type NumberParamParseResult = {
-  value: number;
-  isValid: boolean;
-};
-
-type UserAccumulator = {
-  profile_id: string;
-  navigation_events: number;
-  like_events: number;
-  captions_seen: Set<number>;
-  captions_liked: Set<number>;
-  liked_navigation_events: number;
-  skipped_navigation_events: number;
-  time_to_next_caption_ms: number[];
-  time_to_vote_ms: number[];
-  input_method_counts: Map<string, number>;
-  last_interaction_datetime_utc: string | null;
-  last_interaction_event_id: number | null;
-};
-
-type CaptionAccumulator = {
-  mapping_id: number;
-  caption_id: string;
-  viewer_ids: Set<string>;
-  liker_ids: Set<string>;
-};
-
 type NewStyleReport = {
   study: StudySummary;
-  distinct_navigation_users: number;
-  total_user_captions_seen: number;
-  total_user_captions_liked: number;
+  distinct_users: number;
+  total_votes: number;
+  distinct_voters: number;
+  total_upvotes: number;
+  study_upvote_rate: number | null;
+  caption_count: number;
+  captions_with_votes: number;
+  highest_user_upvote_rate: number | null;
+  users_with_minimum_votes: number;
+  user_captions_seen: number;
+  user_captions_liked: number;
+  fastest_voting_span_minutes: number | null;
+  median_voting_span_minutes: number | null;
   like_rate: number | null;
   median_time_to_next_caption_minutes: number | null;
-  user_rows: StudyNewStyleUserTableRow[];
-  caption_rows: StudyNewStyleCaptionTableRow[];
+  median_time_to_vote_minutes: number | null;
 };
 
 const roundNumber = (value: number, digits = 4) => Number(value.toFixed(digits));
@@ -136,24 +132,6 @@ const parseStudyIdParam = (rawValue: string) => {
   }
 
   return parsed;
-};
-
-const parseBoundedInteger = (
-  rawValue: string | undefined,
-  fallback: number,
-  min: number,
-  max: number,
-): NumberParamParseResult => {
-  if (!rawValue) {
-    return { value: fallback, isValid: true };
-  }
-
-  const parsed = Number.parseInt(rawValue, 10);
-  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
-    return { value: fallback, isValid: false };
-  }
-
-  return { value: parsed, isValid: true };
 };
 
 const wait = (ms: number): Promise<void> =>
@@ -298,19 +276,22 @@ const fetchRowsWithAdaptiveChunks = async <TRow,>({
   return rows;
 };
 
-const getStudies = async (supabase: SupabaseClient<Database>): Promise<StudySummary[]> =>
-  fetchRowsWithPagination<StudySummary>({
-    contextLabel: "new style studies",
-    runQuery: async (from, to) =>
-      (await supabase
-        .from("studies")
-        .select(
-          "id, slug, description, start_datetime_utc, end_datetime_utc, created_datetime_utc",
-        )
-        .gte("id", NEW_STYLE_MIN_STUDY_ID)
-        .order("id", { ascending: false })
-        .range(from, to)) as SupabaseQueryResult<StudySummary>,
-  });
+const getStudyById = async (
+  supabase: SupabaseClient<Database>,
+  studyId: number,
+): Promise<StudySummary | null> => {
+  const { data, error } = await supabase
+    .from("studies")
+    .select("id, slug, description, start_datetime_utc, end_datetime_utc, created_datetime_utc")
+    .eq("id", studyId)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Unable to load study ${studyId}: ${error.message}`);
+  }
+
+  return data;
+};
 
 const getStudyCaptionMappings = async (
   supabase: SupabaseClient<Database>,
@@ -342,7 +323,7 @@ const getNavigationEventsByStudyCaptionMappingId = async (
       (await supabase
         .from("study_caption_navigation_events")
         .select(
-          "id, profile_id, caption_id, study_caption_mapping_id, time_to_next_caption_ms, input_method, session_id, created_datetime_utc",
+          "profile_id, study_caption_mapping_id, time_to_next_caption_ms, session_id",
         )
         .in(
           "study_caption_mapping_id",
@@ -369,7 +350,7 @@ const getVoteEventsByStudyCaptionMappingId = async (
       (await supabase
         .from("study_caption_vote_events")
         .select(
-          "id, profile_id, caption_id, study_caption_mapping_id, time_to_vote_ms, input_method, session_id, created_datetime_utc",
+          "profile_id, study_caption_mapping_id, time_to_vote_ms, session_id, created_datetime_utc, vote_value",
         )
         .in(
           "study_caption_mapping_id",
@@ -379,90 +360,6 @@ const getVoteEventsByStudyCaptionMappingId = async (
         .order("id", { ascending: true })
         .range(from, to)) as SupabaseQueryResult<StudyCaptionVoteEventRow>,
   });
-};
-
-const getCaptionsById = async (
-  supabase: SupabaseClient<Database>,
-  captionIds: string[],
-): Promise<Map<string, CaptionSummary>> => {
-  const captionsById = new Map<string, CaptionSummary>();
-  if (captionIds.length === 0) {
-    return captionsById;
-  }
-
-  const rows = await fetchRowsWithAdaptiveChunks<CaptionSummary>({
-    ids: captionIds,
-    contextLabel: "captions",
-    runQuery: async (chunk, from, to) =>
-      (await supabase
-        .from("captions")
-        .select("id, content, image_id")
-        .in("id", chunk)
-        .order("id", { ascending: true })
-        .range(from, to)) as SupabaseQueryResult<CaptionSummary>,
-  });
-
-  for (const row of rows) {
-    captionsById.set(row.id, row);
-  }
-
-  return captionsById;
-};
-
-const getImagesById = async (
-  supabase: SupabaseClient<Database>,
-  imageIds: string[],
-): Promise<Map<string, ImageSummary>> => {
-  const imagesById = new Map<string, ImageSummary>();
-  if (imageIds.length === 0) {
-    return imagesById;
-  }
-
-  const rows = await fetchRowsWithAdaptiveChunks<ImageSummary>({
-    ids: imageIds,
-    contextLabel: "images",
-    runQuery: async (chunk, from, to) =>
-      (await supabase
-        .from("images")
-        .select("id, url, image_description")
-        .in("id", chunk)
-        .order("id", { ascending: true })
-        .range(from, to)) as SupabaseQueryResult<ImageSummary>,
-  });
-
-  for (const row of rows) {
-    imagesById.set(row.id, row);
-  }
-
-  return imagesById;
-};
-
-const getProfilesById = async (
-  supabase: SupabaseClient<Database>,
-  profileIds: string[],
-): Promise<Map<string, ProfileSummary>> => {
-  const profilesById = new Map<string, ProfileSummary>();
-  if (profileIds.length === 0) {
-    return profilesById;
-  }
-
-  const rows = await fetchRowsWithAdaptiveChunks<ProfileSummary>({
-    ids: profileIds,
-    contextLabel: "profiles",
-    runQuery: async (chunk, from, to) =>
-      (await supabase
-        .from("profiles")
-        .select("id, email, first_name, last_name")
-        .in("id", chunk)
-        .order("id", { ascending: true })
-        .range(from, to)) as SupabaseQueryResult<ProfileSummary>,
-  });
-
-  for (const row of rows) {
-    profilesById.set(row.id, row);
-  }
-
-  return profilesById;
 };
 
 const getStudyLabel = (study: StudySummary) => {
@@ -475,37 +372,6 @@ const getStudyLabel = (study: StudySummary) => {
   }
 
   return `Study ${study.id}`;
-};
-
-const getProfileLabel = (profileId: string, profile?: ProfileSummary) => {
-  const fullName = [profile?.first_name, profile?.last_name].filter(Boolean).join(" ").trim();
-  if (fullName) {
-    return fullName;
-  }
-
-  if (profile?.email) {
-    return profile.email;
-  }
-
-  return `User ${profileId.slice(0, 8)}`;
-};
-
-const getCaptionPreview = (captionId: string, caption?: CaptionSummary) => {
-  const content = caption?.content?.replace(/\s+/g, " ").trim();
-  if (!content) {
-    return `Caption ${captionId.slice(0, 8)}`;
-  }
-
-  return content.length <= 160 ? content : `${content.slice(0, 157)}...`;
-};
-
-const getCaptionText = (captionId: string, caption?: CaptionSummary) => {
-  const content = caption?.content?.replace(/\s+/g, " ").trim();
-  if (!content) {
-    return `Caption ${captionId.slice(0, 8)}`;
-  }
-
-  return content;
 };
 
 const computeMedian = (values: number[]) => {
@@ -532,41 +398,6 @@ const computeMedianMinutesFromMs = (values: number[]) => {
 const computeRate = (numerator: number, denominator: number) =>
   denominator === 0 ? null : roundNumber(numerator / denominator, 4);
 
-const shouldReplaceLastInteraction = ({
-  candidateEvent,
-  currentEventId,
-  currentTimestamp,
-}: {
-  candidateEvent: StudyCaptionNavigationEventRow;
-  currentEventId: number | null;
-  currentTimestamp: string | null;
-}) => {
-  if (currentTimestamp === null || currentEventId === null) {
-    return true;
-  }
-
-  const candidateTime = Date.parse(candidateEvent.created_datetime_utc);
-  const currentTime = Date.parse(currentTimestamp);
-
-  if (Number.isFinite(candidateTime) && Number.isFinite(currentTime)) {
-    if (candidateTime !== currentTime) {
-      return candidateTime > currentTime;
-    }
-
-    return candidateEvent.id > currentEventId;
-  }
-
-  if (Number.isFinite(candidateTime)) {
-    return true;
-  }
-
-  if (Number.isFinite(currentTime)) {
-    return false;
-  }
-
-  return candidateEvent.id > currentEventId;
-};
-
 const getEventMatchKey = ({
   profile_id,
   study_caption_mapping_id,
@@ -583,212 +414,92 @@ const getEventMatchKey = ({
   return `${profile_id}|${study_caption_mapping_id}|${session_id ?? "no-session"}`;
 };
 
-const incrementInputMethod = (counts: Map<string, number>, inputMethod: string) => {
-  counts.set(inputMethod, (counts.get(inputMethod) ?? 0) + 1);
-};
-
-const getInputMethodLabel = (inputMethod: string) => {
-  switch (inputMethod) {
-    case "button":
-      return "Button";
-    case "swipe":
-      return "Swipe";
-    case "keyboard":
-      return "Keyboard";
-    case "unknown":
-      return "Unknown";
-    default:
-      return inputMethod;
-  }
-};
-
-const getPrimaryInputMethod = (counts: Map<string, number>) => {
-  const [primary] = [...counts.entries()].sort((left, right) => {
-    if (left[1] !== right[1]) {
-      return right[1] - left[1];
-    }
-
-    return left[0].localeCompare(right[0]);
-  });
-
-  return primary ? getInputMethodLabel(primary[0]) : "n/a";
-};
-
-const createUserAccumulator = (profileId: string): UserAccumulator => ({
-  profile_id: profileId,
-  navigation_events: 0,
-  like_events: 0,
-  captions_seen: new Set<number>(),
-  captions_liked: new Set<number>(),
-  liked_navigation_events: 0,
-  skipped_navigation_events: 0,
-  time_to_next_caption_ms: [],
-  time_to_vote_ms: [],
-  input_method_counts: new Map<string, number>(),
-  last_interaction_datetime_utc: null,
-  last_interaction_event_id: null,
-});
-
-const createCaptionAccumulator = (mapping: StudyCaptionMappingRow): CaptionAccumulator => ({
-  mapping_id: mapping.id,
-  caption_id: mapping.caption_id,
-  viewer_ids: new Set<string>(),
-  liker_ids: new Set<string>(),
-});
-
 const buildNewStyleReport = ({
   study,
   mappings,
   navigationRows,
   voteRows,
-  captionsById,
-  imagesById,
-  profilesById,
 }: {
   study: StudySummary;
   mappings: StudyCaptionMappingRow[];
   navigationRows: StudyCaptionNavigationEventRow[];
   voteRows: StudyCaptionVoteEventRow[];
-  captionsById: Map<string, CaptionSummary>;
-  imagesById: Map<string, ImageSummary>;
-  profilesById: Map<string, ProfileSummary>;
 }): NewStyleReport => {
-  const userAccumulators = new Map<string, UserAccumulator>();
-  const captionAccumulators = new Map<number, CaptionAccumulator>(
-    mappings.map((mapping) => [mapping.id, createCaptionAccumulator(mapping)]),
-  );
-  const sameSessionLikeKeys = new Set<string>();
-  const distinctNavigationUsers = new Set<string>();
-
-  const getUserAccumulator = (profileId: string) => {
-    const existing = userAccumulators.get(profileId);
-    if (existing) {
-      return existing;
-    }
-
-    const next = createUserAccumulator(profileId);
-    userAccumulators.set(profileId, next);
-
-    return next;
-  };
+  const distinctUsers = new Set<string>();
+  const distinctVoters = new Set<string>();
+  const seenUserCaptionPairs = new Set<string>();
+  const likedUserCaptionPairs = new Set<string>();
+  const captionsWithVotes = new Set<number>();
+  const votesByUser = new Map<string, { total: number; upvotes: number; timestamps: number[] }>();
+  const sameSessionVoteKeys = new Set<string>();
 
   for (const vote of voteRows) {
     const key = getEventMatchKey(vote);
-    if (key) {
-      sameSessionLikeKeys.add(key);
+    if (key) sameSessionVoteKeys.add(key);
+
+    const user = votesByUser.get(vote.profile_id) ?? { total: 0, upvotes: 0, timestamps: [] };
+    user.total += 1;
+    if (isPositiveStudyVote(vote.vote_value)) user.upvotes += 1;
+    const timestamp = Date.parse(vote.created_datetime_utc);
+    if (Number.isFinite(timestamp)) user.timestamps.push(timestamp);
+    votesByUser.set(vote.profile_id, user);
+    distinctVoters.add(vote.profile_id);
+    distinctUsers.add(vote.profile_id);
+    if (vote.study_caption_mapping_id !== null) captionsWithVotes.add(vote.study_caption_mapping_id);
+  }
+
+  const nextCaptionTimes = navigationRows
+    .map((row) => row.time_to_next_caption_ms)
+    .filter((value) => Number.isFinite(value) && value >= 0);
+  const voteTimes = voteRows
+    .map((row) => row.time_to_vote_ms)
+    .filter((value): value is number => value !== null && Number.isFinite(value) && value >= 0);
+  const votingSpans: number[] = [];
+  const userRates: number[] = [];
+  let includedVoters = 0;
+  let totalUpvotes = 0;
+
+  for (const user of votesByUser.values()) {
+    totalUpvotes += user.upvotes;
+    userRates.push(user.upvotes / user.total);
+    if (user.total >= OVERVIEW_INCLUDED_VOTER_MIN_VOTES) includedVoters += 1;
+    if (user.total >= 2 && user.timestamps.length >= 2) {
+      votingSpans.push((Math.max(...user.timestamps) - Math.min(...user.timestamps)) / MS_PER_MINUTE);
     }
   }
 
-  for (const navigationEvent of navigationRows) {
-    if (navigationEvent.study_caption_mapping_id === null) {
-      continue;
-    }
-
-    distinctNavigationUsers.add(navigationEvent.profile_id);
-    const user = getUserAccumulator(navigationEvent.profile_id);
-    const caption = captionAccumulators.get(navigationEvent.study_caption_mapping_id);
-    const key = getEventMatchKey(navigationEvent);
-    const hasSameSessionLike = key !== null && sameSessionLikeKeys.has(key);
-
-    if (
-      shouldReplaceLastInteraction({
-        candidateEvent: navigationEvent,
-        currentEventId: user.last_interaction_event_id,
-        currentTimestamp: user.last_interaction_datetime_utc,
-      })
-    ) {
-      user.last_interaction_datetime_utc = navigationEvent.created_datetime_utc;
-      user.last_interaction_event_id = navigationEvent.id;
-    }
-
-    user.navigation_events += 1;
-    user.captions_seen.add(navigationEvent.study_caption_mapping_id);
-    user.time_to_next_caption_ms.push(navigationEvent.time_to_next_caption_ms);
-    incrementInputMethod(user.input_method_counts, navigationEvent.input_method);
-    if (hasSameSessionLike) {
-      user.liked_navigation_events += 1;
-      user.captions_liked.add(navigationEvent.study_caption_mapping_id);
-    } else {
-      user.skipped_navigation_events += 1;
-    }
-
-    if (caption) {
-      caption.viewer_ids.add(navigationEvent.profile_id);
-      if (hasSameSessionLike) {
-        caption.liker_ids.add(navigationEvent.profile_id);
-      }
-    }
+  for (const event of navigationRows) {
+    if (event.study_caption_mapping_id === null) continue;
+    distinctUsers.add(event.profile_id);
+    const pair = `${event.profile_id}|${event.study_caption_mapping_id}`;
+    seenUserCaptionPairs.add(pair);
+    const key = getEventMatchKey(event);
+    if (key !== null && sameSessionVoteKeys.has(key)) likedUserCaptionPairs.add(pair);
   }
 
-  for (const vote of voteRows) {
-    if (vote.study_caption_mapping_id === null) {
-      continue;
-    }
-
-    const user = getUserAccumulator(vote.profile_id);
-
-    user.like_events += 1;
-    incrementInputMethod(user.input_method_counts, vote.input_method);
-    if (vote.time_to_vote_ms !== null) {
-      user.time_to_vote_ms.push(vote.time_to_vote_ms);
-    }
-
-  }
-
-  const userRows = [...userAccumulators.values()].map((user) => {
-    const profile = profilesById.get(user.profile_id);
-
-    return {
-      profile_id: user.profile_id,
-      user_label: getProfileLabel(user.profile_id, profile),
-      email: profile?.email ?? null,
-      navigation_events: user.navigation_events,
-      like_events: user.like_events,
-      captions_seen: user.captions_seen.size,
-      captions_liked: user.captions_liked.size,
-      liked_navigation_events: user.liked_navigation_events,
-      skipped_navigation_events: user.skipped_navigation_events,
-      skip_rate: computeRate(user.skipped_navigation_events, user.navigation_events),
-      like_events_per_navigation: computeRate(user.like_events, user.navigation_events),
-      like_rate: computeRate(user.captions_liked.size, user.captions_seen.size),
-      median_time_to_next_caption_minutes: computeMedianMinutesFromMs(
-        user.time_to_next_caption_ms,
-      ),
-      median_time_to_vote_minutes: computeMedianMinutesFromMs(user.time_to_vote_ms),
-      primary_input_method: getPrimaryInputMethod(user.input_method_counts),
-      last_interaction_datetime_utc: user.last_interaction_datetime_utc,
-    };
-  });
-
-  const captionRows = [...captionAccumulators.values()].map((caption) => {
-    const captionSummary = captionsById.get(caption.caption_id);
-    const image = captionSummary ? imagesById.get(captionSummary.image_id) : undefined;
-
-    return {
-      mapping_id: caption.mapping_id,
-      caption_id: caption.caption_id,
-      caption_text: getCaptionText(caption.caption_id, captionSummary),
-      caption_preview: getCaptionPreview(caption.caption_id, captionSummary),
-      image_url: image?.url ?? null,
-      image_description: image?.image_description ?? null,
-      like_rate: computeRate(caption.liker_ids.size, caption.viewer_ids.size),
-    };
-  });
-
-  const totalUserCaptionsSeen = userRows.reduce((total, row) => total + row.captions_seen, 0);
-  const totalUserCaptionsLiked = userRows.reduce((total, row) => total + row.captions_liked, 0);
+  const validUserRates = userRates.filter(Number.isFinite);
+  const totalVotes = voteRows.length;
+  const medianSpan = computeMedian(votingSpans);
+  const fastestSpan = votingSpans.length ? Math.min(...votingSpans) : null;
 
   return {
     study,
-    distinct_navigation_users: distinctNavigationUsers.size,
-    total_user_captions_seen: totalUserCaptionsSeen,
-    total_user_captions_liked: totalUserCaptionsLiked,
-    like_rate: computeRate(totalUserCaptionsLiked, totalUserCaptionsSeen),
-    median_time_to_next_caption_minutes: computeMedianMinutesFromMs(
-      navigationRows.map((row) => row.time_to_next_caption_ms),
-    ),
-    user_rows: userRows,
-    caption_rows: captionRows,
+    distinct_users: distinctUsers.size,
+    total_votes: totalVotes,
+    distinct_voters: distinctVoters.size,
+    total_upvotes: totalUpvotes,
+    study_upvote_rate: computeRate(totalUpvotes, totalVotes),
+    caption_count: mappings.length,
+    captions_with_votes: captionsWithVotes.size,
+    highest_user_upvote_rate: validUserRates.length ? Math.max(...validUserRates) : null,
+    users_with_minimum_votes: includedVoters,
+    user_captions_seen: seenUserCaptionPairs.size,
+    user_captions_liked: likedUserCaptionPairs.size,
+    fastest_voting_span_minutes: fastestSpan === null ? null : roundNumber(fastestSpan, 2),
+    median_voting_span_minutes: medianSpan === null ? null : roundNumber(medianSpan, 2),
+    like_rate: computeRate(likedUserCaptionPairs.size, seenUserCaptionPairs.size),
+    median_time_to_next_caption_minutes: computeMedianMinutesFromMs(nextCaptionTimes),
+    median_time_to_vote_minutes: computeMedianMinutesFromMs(voteTimes),
   };
 };
 
@@ -797,92 +508,81 @@ const formatPercent = (value: number | null) => {
     return "n/a";
   }
 
-  return `${(value * 100).toFixed(1)}%`;
+  return `${(value * 100).toFixed(2)}%`;
 };
 
 export const dynamic = "force-dynamic";
 
-export default async function NewStyleReportPage({
-  params: routeParams,
-  searchParams,
-}: NewStyleReportPageProps) {
-  const [{ id }, params] = await Promise.all([routeParams, searchParams]);
+export default async function NewStyleReportPage({ params: routeParams, searchParams }: NewStyleReportPageProps) {
+  const [{ id }, query] = await Promise.all([routeParams, searchParams]);
+  const isLatestDashboardView = query.latest === "1";
   const requestedStudyId = parseStudyIdParam(id);
   if (requestedStudyId === null) {
     notFound();
   }
 
-  const minUserNavigationEventsResult = parseBoundedInteger(
-    params.minUserNavigationEvents,
-    DEFAULT_MIN_USER_NAVIGATION_EVENTS,
-    1,
-    MAX_MIN_USER_NAVIGATION_EVENTS,
-  );
   const supabase = await createClient();
-  const [studies, statsEntryCounts, hasGlobalVoteTimingStats] = await Promise.all([
-    getStudies(supabase),
-    getStudyStatsEntryCounts(supabase),
-    hasRecordedStudyVoteTiming(supabase),
+  const [selectedStudy, mappings, studies, statsEntryCounts] = await Promise.all([
+    getStudyById(supabase, requestedStudyId),
+    getStudyCaptionMappings(supabase, requestedStudyId),
+    isLatestDashboardView ? Promise.resolve([] as StudySearchSummary[]) : getStudySearchSummaries(supabase),
+    isLatestDashboardView ? Promise.resolve(null) : getStudyStatsEntryCounts(supabase),
   ]);
-  const studySearchOptions = buildStudySearchOptions(
-    studies,
-    statsEntryCounts,
-    getStudyLabel,
-  );
-  const selectedStudy = studies.find((study) => study.id === requestedStudyId) ?? null;
   if (selectedStudy === null) {
     notFound();
   }
 
-  const mappings = await getStudyCaptionMappings(supabase, requestedStudyId);
   const mappingIds = mappings.map((mapping) => mapping.id);
-  const captionIds = [...new Set(mappings.map((mapping) => mapping.caption_id))];
-  const [navigationRows, voteRows, captionsById] = await Promise.all([
+  const [navigationRows, voteRows] = await Promise.all([
     getNavigationEventsByStudyCaptionMappingId(supabase, mappingIds),
     getVoteEventsByStudyCaptionMappingId(supabase, mappingIds),
-    getCaptionsById(supabase, captionIds),
-  ]);
-  const imageIds = [...new Set([...captionsById.values()].map((caption) => caption.image_id))];
-  const profileIds = [
-    ...new Set([
-      ...navigationRows.map((row) => row.profile_id),
-      ...voteRows.map((row) => row.profile_id),
-    ]),
-  ];
-  const [profilesById, imagesById] = await Promise.all([
-    getProfilesById(supabase, profileIds),
-    getImagesById(supabase, imageIds),
   ]);
   const report = buildNewStyleReport({
     study: selectedStudy,
     mappings,
     navigationRows,
     voteRows,
-    captionsById,
-    imagesById,
-    profilesById,
   });
-  const thresholdUserRows = report.user_rows.filter(
-    (row) => row.navigation_events >= minUserNavigationEventsResult.value,
-  );
+  const hasStudyInteractionData = navigationRows.length > 0 || voteRows.length > 0;
+  const timingAvailability = isLatestDashboardView
+    ? { hasVoteTiming: new Set<number>(), hasNavigationTiming: new Set<number>() }
+    : await getStudySearchTimingAvailability(supabase, studies);
+  const studySearchOptions = buildStudySearchOptions(studies, statsEntryCounts, (study) =>
+    study.slug ? `${study.id} - ${study.slug}` : study.description ? `${study.id} - ${study.description}` : `Study ${study.id}`,
+  ).map((option) => ({
+    ...option,
+    hasVoteTiming: timingAvailability.hasVoteTiming.has(option.id),
+    hasNavigationTiming: timingAvailability.hasNavigationTiming.has(option.id),
+  }));
 
   return (
-    <main className="page-shell min-h-screen p-6 text-foreground">
-      <section className="app-panel mx-auto w-full max-w-7xl space-y-6 rounded-2xl p-6">
+    <main className="page-shell min-h-screen px-4 py-6 text-foreground sm:p-6">
+      <StudyDetailStudyFilter enabled={!isLatestDashboardView} options={studySearchOptions} selectedStudyId={report.study.id} studyRouteSuffix="new-style-report" showVoteTimeFilter showNavigationTimeFilter>
+      <section className="app-panel min-w-0 space-y-6 rounded-2xl p-5 sm:p-6">
         <header className="space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <p className="app-kicker text-xs font-semibold uppercase tracking-[0.24em]">
                 Humor Study Stats
               </p>
-              <h1 className="text-2xl font-semibold">New Study Interface Report</h1>
+              <h1 className="text-2xl font-semibold">Study Overview</h1>
             </div>
-            <Link
-              href="/"
-              className="app-button inline-flex rounded-lg px-3 py-2 text-sm font-medium transition"
-            >
-              Home
-            </Link>
+            <div className="flex flex-wrap gap-2">
+              {isLatestDashboardView && hasStudyInteractionData ? (
+                <Link
+                  href="/reports/new-style-report"
+                  className="app-button app-button-primary inline-flex rounded-lg px-4 py-2 text-sm font-semibold transition"
+                >
+                  Browse all studies
+                </Link>
+              ) : null}
+              <Link
+                href="/"
+                className="app-button inline-flex rounded-lg px-3 py-2 text-sm font-medium transition"
+              >
+                Home
+              </Link>
+            </div>
           </div>
 
           <section className="app-card rounded-xl p-5">
@@ -899,106 +599,148 @@ export default async function NewStyleReportPage({
             </p>
           </section>
 
-          <ReportLoadForm
-            disabled={studies.length === 0}
-            className="flex flex-wrap items-end gap-3"
-            pathBuilder={{
-              fieldName: "studyId",
-              prefix: "/study",
-              suffix: "new-style-report",
-            }}
-          >
-            <SearchableStudySelect
-              name="studyId"
-              label="Change study"
-              options={studySearchOptions}
-              defaultValue={requestedStudyId.toString()}
-              disabled={studies.length === 0}
-              className="app-input h-9 w-full min-w-0 rounded-md px-2 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-60"
-            />
-            <label className="app-muted space-y-1 text-sm">
-              <span className="block">Min user nav events</span>
-              <input
-                type="number"
-                name="minUserNavigationEvents"
-                min={1}
-                max={MAX_MIN_USER_NAVIGATION_EVENTS}
-                defaultValue={minUserNavigationEventsResult.value}
-                className="app-input h-9 w-48 rounded-md px-2 text-sm outline-none"
-              />
-            </label>
-          </ReportLoadForm>
-          {!minUserNavigationEventsResult.isValid && params.minUserNavigationEvents ? (
-            <p className="text-sm text-amber-700 dark:text-amber-300">
-              Invalid <code>minUserNavigationEvents</code> value. Using default of{" "}
-              {DEFAULT_MIN_USER_NAVIGATION_EVENTS}.
-            </p>
+          {!hasStudyInteractionData ? (
+            <aside
+              role="status"
+              className="rounded-xl border border-amber-300/70 bg-amber-100/80 px-4 py-3 text-amber-950 shadow-sm dark:border-amber-300/30 dark:bg-amber-300/10 dark:text-amber-100"
+            >
+              <p className="text-sm font-semibold">
+                This study has 0 users and no collected interaction data.
+              </p>
+              {isLatestDashboardView ? (
+                <div className="mt-2 flex flex-wrap items-center gap-3 text-sm opacity-90">
+                  <span>To find studies with recorded data, press:</span>
+                  <Link
+                    href="/reports/new-style-report"
+                    className="app-button app-button-primary inline-flex min-h-10 items-center rounded-lg px-4 py-2 font-semibold opacity-100 transition"
+                  >
+                    Browse all studies
+                  </Link>
+                </div>
+              ) : (
+                <p className="mt-1 text-sm opacity-90">
+                  Use the study search on the left to explore reports with recorded data.
+                </p>
+              )}
+            </aside>
           ) : null}
+
+
         </header>
 
-        <section className="grid gap-3 md:grid-cols-3">
-          <article className="app-card app-stat-card-teal rounded-xl p-4">
-            <p className="app-kicker text-xs font-semibold uppercase tracking-wide">
-              Users
-            </p>
+        <section className="grid gap-3 md:grid-cols-2">
+          <MetricStatCard
+            label="Total Votes"
+            explanation="The number of recorded vote events mapped to captions in this study."
+            note={hasStudyInteractionData && report.total_votes === 0 ? "No vote records were collected. Set Filter by logged entries to At least 1 entry to find studies with recorded activity." : undefined}
+            className="app-card app-stat-card-teal rounded-xl p-5 sm:p-6"
+          >
+            <p className="mt-2 text-4xl font-semibold sm:text-5xl">{report.total_votes.toLocaleString()}</p>
+          </MetricStatCard>
+          <MetricStatCard
+            label="Distinct Voters"
+            explanation="The number of unique profiles that submitted at least one vote in this study."
+            note={hasStudyInteractionData && report.distinct_voters === 0 ? "No users submitted votes. Set Filter by logged entries to At least 1 entry to find studies with recorded activity." : undefined}
+            className="app-card app-stat-card-amber rounded-xl p-5 sm:p-6"
+          >
+            <p className="mt-2 text-4xl font-semibold sm:text-5xl">{report.distinct_voters.toLocaleString()}</p>
+          </MetricStatCard>
+        </section>
+
+        <section className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+          <MetricStatCard
+            label="Users with Activity"
+            explanation="Unique people with at least one mapped caption-navigation event or vote event in this study."
+            note={hasStudyInteractionData && report.distinct_users === 0 ? "No users recorded a vote or caption-navigation event. Set Filter by logged entries to At least 1 entry to find studies with recorded activity." : undefined}
+            className="app-card app-stat-card-sky rounded-xl p-4"
+          >
+            <p className="mt-2 text-2xl font-semibold">{report.distinct_users.toLocaleString()}</p>
+          </MetricStatCard>
+          <MetricStatCard
+            label="Study Upvote Rate"
+            explanation="Votes marked Funny or Very funny divided by all recorded vote events in the study."
+            note={hasStudyInteractionData ? (report.study_upvote_rate === null ? "No votes were recorded, so this rate cannot be calculated. Set Filter by logged entries to At least 1 entry to find studies with vote data." : report.study_upvote_rate === 0 ? "This is a measured 0%: no votes were marked Funny or Very funny." : undefined) : undefined}
+            className="app-card app-stat-card-rose rounded-xl p-4"
+          >
+            <p className="mt-2 text-2xl font-semibold">{formatPercent(report.study_upvote_rate)}</p>
+            <p className="app-muted mt-1 text-xs">{report.total_upvotes.toLocaleString()} upvotes</p>
+          </MetricStatCard>
+          <MetricStatCard
+            label="Caption Coverage"
+            explanation="Mapped captions with at least one recorded vote, out of all captions mapped to this study."
+            note={hasStudyInteractionData && (report.caption_count === 0 || report.captions_with_votes === 0) ? "No mapped captions received votes. Set Filter by logged entries to At least 1 entry to find studies with recorded activity." : undefined}
+            className="app-card app-stat-card-teal rounded-xl p-4"
+          >
             <p className="mt-2 text-2xl font-semibold">
-              {report.distinct_navigation_users.toLocaleString()}
-            </p>
-          </article>
-          <article className="app-card app-stat-card-sky rounded-xl p-4">
-            <p className="app-kicker text-xs font-semibold uppercase tracking-wide">
-              Median Next Caption
-            </p>
-            <p className="mt-2 text-2xl font-semibold">
-              {formatDurationFromMinutes(report.median_time_to_next_caption_minutes)}
-            </p>
-          </article>
-          <article className="app-card app-stat-card-amber rounded-xl p-4">
-            <p className="app-kicker text-xs font-semibold uppercase tracking-wide">
-              Like Rate
-            </p>
-            <p className="mt-2 text-2xl font-semibold">
-              {formatPercent(report.like_rate)}
+              {report.captions_with_votes.toLocaleString()} / {report.caption_count.toLocaleString()}
             </p>
             <p className="app-muted mt-1 text-xs">
-              {report.total_user_captions_liked.toLocaleString()} liked /{" "}
-              {report.total_user_captions_seen.toLocaleString()} seen
+              {report.caption_count === 0 ? "No mapped captions" : formatPercent(computeRate(report.captions_with_votes, report.caption_count))} with a vote
             </p>
-          </article>
+          </MetricStatCard>
+          <MetricStatCard
+            label="Median Time to Vote"
+            explanation="The median non-negative time_to_vote_ms across this study’s vote events, converted to minutes."
+            note={hasStudyInteractionData && report.median_time_to_vote_minutes === null ? "Vote timing was not collected for this study. Turn on “Only studies with vote time data” in the study search to find reports with this metric." : undefined}
+            className="app-card rounded-xl p-4"
+          >
+            <p className="mt-2 text-2xl font-semibold">{formatDurationFromMinutes(report.median_time_to_vote_minutes)}</p>
+          </MetricStatCard>
+          <MetricStatCard
+            label="Median Time to Next Caption"
+            explanation="The median recorded time_to_next_caption_ms across caption-navigation events, converted to minutes."
+            note={hasStudyInteractionData && report.median_time_to_next_caption_minutes === null ? "Navigation timing was not collected for this study. Turn on “Only studies with navigation time data” in the study search to find reports with this metric." : undefined}
+            className="app-card app-stat-card-sky rounded-xl p-4"
+          >
+            <p className="mt-2 text-2xl font-semibold">{formatDurationFromMinutes(report.median_time_to_next_caption_minutes)}</p>
+          </MetricStatCard>
+          <MetricStatCard
+            label="Like Rate"
+            explanation="Distinct user-caption pairs with a same-session vote divided by distinct user-caption pairs seen in caption-navigation events."
+            note={hasStudyInteractionData ? (report.like_rate === null ? "No caption-view pairs were recorded, so this rate cannot be calculated. Turn on “Only studies with navigation time data” in the study search to find reports with this metric." : report.like_rate === 0 ? "This is a measured 0%: no viewed user-caption pair had a same-session vote." : undefined) : undefined}
+            className="app-card app-stat-card-amber rounded-xl p-4"
+          >
+            <p className="mt-2 text-2xl font-semibold">{formatPercent(report.like_rate)}</p>
+            <p className="app-muted mt-1 text-xs">
+              {report.user_captions_liked.toLocaleString()} liked / {report.user_captions_seen.toLocaleString()} seen
+            </p>
+          </MetricStatCard>
+          <MetricStatCard
+            label="Voters with 10+ Votes"
+            explanation="Unique voters who submitted at least 10 votes. This matches the default minimum-vote cohort used by the engagement-risk report."
+            note={hasStudyInteractionData && report.users_with_minimum_votes === 0 ? "No voter reached the 10-vote threshold. Use the logged-entries filter to find studies with more recorded activity." : undefined}
+            className="app-card app-stat-card-rose rounded-xl p-4"
+          >
+            <p className="mt-2 text-2xl font-semibold">{report.users_with_minimum_votes.toLocaleString()}</p>
+          </MetricStatCard>
+          <MetricStatCard
+            label="Fastest Voting Span"
+            explanation="The shortest first-to-last vote duration among users who submitted at least two votes."
+            note={hasStudyInteractionData ? (report.fastest_voting_span_minutes === null ? "A span needs at least two timestamped votes from one user. Sorting by entries or setting a higher entry minimum can help find more active studies." : report.fastest_voting_span_minutes === 0 ? "This is a measured zero-second span at the report’s display precision." : undefined) : undefined}
+            className="app-card app-stat-card-teal rounded-xl p-4"
+          >
+            <p className="mt-2 text-2xl font-semibold">{formatDurationFromMinutes(report.fastest_voting_span_minutes)}</p>
+          </MetricStatCard>
+          <MetricStatCard
+            label="Median Voting Span"
+            explanation="The median first-to-last vote duration across users who submitted at least two votes."
+            note={hasStudyInteractionData ? (report.median_voting_span_minutes === null ? "A span needs at least two timestamped votes from one user. Sorting by entries or setting a higher entry minimum can help find more active studies." : report.median_voting_span_minutes === 0 ? "This is a measured zero-second median at the report’s display precision." : undefined) : undefined}
+            className="app-card app-stat-card-sky rounded-xl p-4"
+          >
+            <p className="mt-2 text-2xl font-semibold">{formatDurationFromMinutes(report.median_voting_span_minutes)}</p>
+          </MetricStatCard>
+          <MetricStatCard
+            label="Highest Individual Upvote Rate"
+            explanation="The highest per-user rate of Funny or Very funny votes divided by all votes cast by that user in this study."
+            note={hasStudyInteractionData ? (report.highest_user_upvote_rate === null ? "No vote records are available for this calculation. Set Filter by logged entries to At least 1 entry to find studies with votes." : report.highest_user_upvote_rate === 0 ? "This is a measured 0%: no user cast a Funny or Very funny vote." : undefined) : undefined}
+            className="app-card app-stat-card-rose rounded-xl p-4"
+          >
+            <p className="mt-2 text-2xl font-semibold">{formatPercent(report.highest_user_upvote_rate)}</p>
+          </MetricStatCard>
         </section>
 
-        <section className="space-y-2">
-          <div>
-            <h2 className="text-lg font-semibold">Caption Breakdown</h2>
-            <p className="app-muted text-sm">Every caption mapped to the selected study.</p>
-          </div>
-          {report.caption_rows.length ? (
-            <StudyNewStyleCaptionBreakdown rows={report.caption_rows} />
-          ) : (
-            <p className="app-muted text-sm">No caption mappings were found for this study.</p>
-          )}
-        </section>
-
-        <section className="space-y-2">
-          <div className="flex flex-wrap items-end justify-between gap-2">
-            <div>
-              <h2 className="text-lg font-semibold">User Breakdown</h2>
-              <p className="app-muted text-sm">
-                Loaded {thresholdUserRows.length.toLocaleString()} users with at least{" "}
-                {minUserNavigationEventsResult.value.toLocaleString()} navigation events.
-              </p>
-            </div>
-          </div>
-          {thresholdUserRows.length ? (
-            <StudyNewStyleUserTable
-              rows={thresholdUserRows}
-              showMedianTimeToVote={hasGlobalVoteTimingStats}
-            />
-          ) : (
-            <p className="app-muted text-sm">No users match the current threshold.</p>
-          )}
-        </section>
       </section>
+      </StudyDetailStudyFilter>
     </main>
   );
 }

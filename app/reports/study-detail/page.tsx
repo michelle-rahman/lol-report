@@ -1,6 +1,12 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
+import { StudyDetailStudyFilter } from "@/components/study-detail-study-filter";
+import type { Database, Tables } from "@/src/types/supabase";
 import { createClient } from "@/utils/supabase/server";
+import { buildStudySearchOptions } from "@/utils/study-search-options";
+import { getStudyStatsEntryCounts } from "@/utils/supabase/study-stats";
 
 type LegacyStudyDetailPageProps = {
   searchParams: Promise<{
@@ -11,6 +17,18 @@ type LegacyStudyDetailPageProps = {
     maxVoteMs?: string;
   }>;
 };
+
+type StudySummary = Pick<
+  Tables<"studies">,
+  | "id"
+  | "slug"
+  | "description"
+  | "start_datetime_utc"
+  | "end_datetime_utc"
+  | "created_datetime_utc"
+>;
+
+const PAGE_SIZE = 1000;
 
 const parseStudyIdParam = (rawValue: string | undefined) => {
   if (!rawValue) {
@@ -32,32 +50,59 @@ const buildDestination = (
   minVoteMs: string | undefined,
   maxVoteMs: string | undefined,
 ) => {
-  const trimmedMinVoteSeconds = minVoteSeconds?.trim();
-  const trimmedMaxVoteSeconds = maxVoteSeconds?.trim();
-  const trimmedMinVoteMs = minVoteMs?.trim();
-  const trimmedMaxVoteMs = maxVoteMs?.trim();
   const nextSearchParams = new URLSearchParams();
+  const values = [
+    ["minVoteSeconds", minVoteSeconds],
+    ["maxVoteSeconds", maxVoteSeconds],
+    ["minVoteMs", minVoteMs],
+    ["maxVoteMs", maxVoteMs],
+  ] as const;
 
-  if (trimmedMinVoteSeconds) {
-    nextSearchParams.set("minVoteSeconds", trimmedMinVoteSeconds);
-  }
-
-  if (trimmedMaxVoteSeconds) {
-    nextSearchParams.set("maxVoteSeconds", trimmedMaxVoteSeconds);
-  }
-
-  if (trimmedMinVoteMs) {
-    nextSearchParams.set("minVoteMs", trimmedMinVoteMs);
-  }
-
-  if (trimmedMaxVoteMs) {
-    nextSearchParams.set("maxVoteMs", trimmedMaxVoteMs);
+  for (const [key, value] of values) {
+    const trimmed = value?.trim();
+    if (trimmed) {
+      nextSearchParams.set(key, trimmed);
+    }
   }
 
   const query = nextSearchParams.toString();
-  const pathname = `/study/${studyId}/study-detail`;
+  const pathname = "/study/" + studyId + "/study-detail";
 
-  return query ? `${pathname}?${query}` : pathname;
+  return query ? pathname + "?" + query : pathname;
+};
+
+const getStudies = async (supabase: SupabaseClient<Database>) => {
+  const studies: StudySummary[] = [];
+
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from("studies")
+      .select("id, slug, description, start_datetime_utc, end_datetime_utc, created_datetime_utc")
+      .order("id", { ascending: false })
+      .range(from, from + PAGE_SIZE - 1);
+
+    if (error) {
+      throw new Error("Unable to load studies: " + error.message);
+    }
+
+    const page = data ?? [];
+    studies.push(...page);
+    if (page.length < PAGE_SIZE) {
+      return studies;
+    }
+  }
+};
+
+const getStudyLabel = (study: StudySummary) => {
+  if (study.slug) {
+    return study.id + " - " + study.slug;
+  }
+
+  if (study.description) {
+    return study.id + " - " + study.description;
+  }
+
+  return "Study " + study.id;
 };
 
 export const dynamic = "force-dynamic";
@@ -81,28 +126,46 @@ export default async function LegacyStudyDetailPage({
   }
 
   const supabase = await createClient();
-  const { data: studies, error } = await supabase
-    .from("studies")
-    .select("id")
-    .order("id", { ascending: false })
-    .limit(1);
+  const [studies, statsEntryCounts] = await Promise.all([
+    getStudies(supabase),
+    getStudyStatsEntryCounts(supabase),
+  ]);
+  const studyDatesById = new Map(
+    studies.map((study) => [
+      study.id,
+      {
+        startDateTimeUtc: study.start_datetime_utc,
+        endDateTimeUtc: study.end_datetime_utc,
+      },
+    ]),
+  );
+  const options = buildStudySearchOptions(studies, statsEntryCounts, getStudyLabel).map((option) => ({
+    ...option,
+    startDateTimeUtc: studyDatesById.get(option.id)?.startDateTimeUtc ?? null,
+    endDateTimeUtc: studyDatesById.get(option.id)?.endDateTimeUtc ?? null,
+  }));
 
-  if (error) {
-    throw new Error(`Unable to load studies: ${error.message}`);
-  }
-
-  const defaultStudyId = studies?.[0]?.id ?? null;
-  if (defaultStudyId === null) {
-    redirect("/");
-  }
-
-  redirect(
-    buildDestination(
-      defaultStudyId,
-      params.minVoteSeconds,
-      params.maxVoteSeconds,
-      params.minVoteMs,
-      params.maxVoteMs,
-    ),
+  return (
+    <main className="page-shell min-h-screen px-4 py-6 text-foreground sm:p-6">
+      <StudyDetailStudyFilter options={options} selectedStudyId={null}>
+        <section className="app-panel flex min-h-72 flex-col items-center justify-center rounded-2xl p-8 text-center">
+          <p className="app-kicker text-xs font-semibold uppercase tracking-[0.2em]">
+            Study Details
+          </p>
+          <h1 className="mt-3 text-2xl font-semibold tracking-tight">
+            Select a study
+          </h1>
+          <p className="app-muted mt-2 max-w-sm text-sm leading-6">
+            Choose a study from the list on the left to view its statistics.
+          </p>
+          <Link
+            href="/"
+            className="app-button mt-5 inline-flex min-h-10 items-center rounded-lg px-4 py-2 text-sm font-medium transition"
+          >
+            Home
+          </Link>
+        </section>
+      </StudyDetailStudyFilter>
+    </main>
   );
 }

@@ -1,5 +1,4 @@
 import { signInWithGoogleAction } from "@/app/actions/auth";
-import { ThemeToggle } from "@/components/theme-toggle";
 import { getMissingAuthEnvVars } from "@/utils/supabase/env";
 
 type LoginPageProps = {
@@ -11,20 +10,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
   const isAuthConfigured = getMissingAuthEnvVars().length === 0;
 
   return (
-    <main className="page-shell flex min-h-screen flex-col px-5 py-6 text-foreground sm:px-8 sm:py-8">
-      <header className="mx-auto flex w-full max-w-6xl items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <span
-            className="flex size-11 items-center justify-center rounded-2xl text-sm font-black tracking-tight text-white shadow-lg"
-            style={{ background: "var(--accent-strong)" }}
-          >
-            LOL
-          </span>
-          <p className="font-semibold tracking-tight">The LOL Report</p>
-        </div>
-        <ThemeToggle />
-      </header>
-
+    <main className="page-shell flex min-h-[calc(100vh-4.5rem)] flex-col px-5 py-6 text-foreground sm:px-8 sm:py-8">
       <section className="app-panel mx-auto my-auto w-full max-w-lg rounded-3xl p-7 sm:p-10">
         <p className="app-kicker text-xs font-bold uppercase tracking-[0.2em]">
           Humor Project

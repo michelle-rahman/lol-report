@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { ReportLoadForm } from "@/components/report-load-form";
-import { SearchableStudySelect } from "@/components/searchable-study-select";
+import { StudyDetailStudyFilter } from "@/components/study-detail-study-filter";
 import { StudyVoteTimingTable } from "@/components/study-vote-timing-table";
 import type { Database, Tables } from "@/src/types/supabase";
 import { formatDurationFromMinutes } from "@/utils/format-duration";
@@ -575,8 +575,9 @@ export default async function StudyVoteTimingPage({
   );
 
   return (
-    <main className="page-shell min-h-screen p-6 text-foreground">
-      <section className="app-panel mx-auto w-full max-w-7xl space-y-6 rounded-2xl p-6">
+    <main className="page-shell min-h-screen px-4 py-6 text-foreground sm:p-6">
+      <StudyDetailStudyFilter options={studySearchOptions} selectedStudyId={selectedStudy.id} studyRouteSuffix="vote-timing" showVoteTimeFilter={false}>
+      <section className="app-panel min-w-0 space-y-6 rounded-2xl p-5 sm:p-6">
         <header className="space-y-2">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -597,23 +598,7 @@ export default async function StudyVoteTimingPage({
             user within each study. Default order is fastest to slowest voting span. Click a
             column header to sort.
           </p>
-          <ReportLoadForm
-            disabled={studies.length === 0}
-            className="flex flex-wrap items-end gap-3"
-            pathBuilder={{
-              fieldName: "studyId",
-              prefix: "/study",
-              suffix: "vote-timing",
-            }}
-          >
-            <SearchableStudySelect
-              name="studyId"
-              label="Study"
-              options={studySearchOptions}
-              defaultValue={requestedStudyId.toString()}
-              disabled={studies.length === 0}
-              className="app-input h-9 w-full min-w-0 rounded-md px-2 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-60"
-            />
+          <ReportLoadForm className="flex flex-wrap items-end gap-3">
             <label className="app-muted space-y-1 text-sm">
               <span className="block">Min votes per user</span>
               <input
@@ -693,6 +678,7 @@ export default async function StudyVoteTimingPage({
           )}
         </section>
       </section>
+      </StudyDetailStudyFilter>
     </main>
   );
 }

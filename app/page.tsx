@@ -1,4 +1,3 @@
-import { TopNavbar } from "@/components/top-navbar";
 import { createClient } from "@/utils/supabase/server";
 import Link from "next/link";
 
@@ -16,6 +15,61 @@ const formatStudyDate = (value: string | null) => {
   return Number.isNaN(date.getTime()) ? null : studyDateFormatter.format(date);
 };
 
+const reportCardClassName =
+  "overflow-hidden rounded-xl border border-[var(--button-border)] bg-[var(--button-bg)] transition";
+
+function ReportLink({
+  href,
+  title,
+  description,
+  includes,
+}: {
+  href: string | null;
+  title: string;
+  description: string;
+  includes: string[];
+}) {
+  const content = (
+    <>
+      <span>
+        <span className="block text-base font-semibold">{title}</span>
+        <span className="app-muted mt-0.5 block text-xs">{description}</span>
+      </span>
+      <span aria-hidden="true" className="app-muted text-lg transition group-hover:translate-x-0.5">
+        →
+      </span>
+    </>
+  );
+
+  return (
+    <article className={reportCardClassName}>
+      {href ? (
+        <Link
+          href={href}
+          className="group flex min-h-16 items-center justify-between gap-4 px-4 py-3 hover:bg-[var(--button-hover)]"
+        >
+          {content}
+        </Link>
+      ) : (
+        <div aria-disabled="true" className="flex min-h-16 cursor-not-allowed items-center justify-between gap-4 px-4 py-3 opacity-50">
+          {content}
+        </div>
+      )}
+      <details className="group border-t border-[var(--button-border)] px-4">
+        <summary className="app-muted flex min-h-9 cursor-pointer list-none items-center justify-between gap-3 text-[11px] font-normal marker:content-none hover:text-foreground">
+          <span>What’s included</span>
+          <span aria-hidden="true" className="transition group-open:rotate-180">⌄</span>
+        </summary>
+        <ul className="app-muted list-disc space-y-1 pb-3 pl-4 pt-1 text-xs leading-5">
+          {includes.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
+        </ul>
+      </details>
+    </article>
+  );
+}
+
 export default async function Home() {
   const supabase = await createClient();
   const {
@@ -28,20 +82,18 @@ export default async function Home() {
     supabase.from("studies").select("id").order("id", { ascending: false }).limit(1),
     supabase
       .from("studies")
-      .select(
-        "id, slug, description, start_datetime_utc, end_datetime_utc, created_datetime_utc",
-      )
+      .select("id, slug, description, start_datetime_utc, end_datetime_utc, created_datetime_utc")
       .gte("id", NEW_STYLE_MIN_STUDY_ID)
       .order("id", { ascending: false })
       .limit(1),
   ]);
 
   if (studiesError) {
-    throw new Error(`Unable to load studies: ${studiesError.message}`);
+    throw new Error("Unable to load studies: " + studiesError.message);
   }
 
   if (newStyleStudiesError) {
-    throw new Error(`Unable to load new style studies: ${newStyleStudiesError.message}`);
+    throw new Error("Unable to load new style studies: " + newStyleStudiesError.message);
   }
 
   const latestStudyId = studies?.[0]?.id ?? null;
@@ -49,249 +101,151 @@ export default async function Home() {
   const latestNewStyleStudyId = latestNewStyleStudy?.id ?? null;
   const latestStudyTitle = latestNewStyleStudy?.slug
     ?? latestNewStyleStudy?.description
-    ?? (latestNewStyleStudyId ? `Study ${latestNewStyleStudyId}` : null);
+    ?? (latestNewStyleStudyId ? "Study " + latestNewStyleStudyId : null);
   const latestStudyStart = formatStudyDate(
     latestNewStyleStudy?.start_datetime_utc ?? latestNewStyleStudy?.created_datetime_utc ?? null,
   );
   const latestStudyEnd = formatStudyDate(latestNewStyleStudy?.end_datetime_utc ?? null);
-  const additionalReports = [
-    {
-      title: "Study detail",
-      description: "Review study vote details",
-      preview: [
-        "Total votes and the vote distribution",
-        "Vote timing summary",
-        "Caption-by-caption vote coverage",
-      ],
-      href: latestStudyId ? `/study/${latestStudyId}/study-detail` : null,
-    },
-    {
-      title: "Study engagement risk",
-      description: "Find low-engagement raters",
-      preview: [
-        "Participation risk scores by user",
-        "Voting speed and agreement with the study consensus",
-        "Vote-pattern variety and polarity",
-      ],
-      href: latestStudyId ? `/study/${latestStudyId}/engagement-risk` : null,
-    },
-    {
-      title: "Study-to-study comparison",
-      description: "Compare two studies",
-      preview: [
-        "Vote totals and weighted scores side by side",
-        "Caption coverage and shared captions",
-        "Differences between each study’s results",
-      ],
-      href: "/reports/study-comparison",
-    },
-    {
-      title: "Weekly humor study summary",
-      description: "Track weekly study trends",
-      preview: [
-        "Weighted score across recent studies",
-        "Caption and vote volume by study",
-        "Votes per caption over time",
-      ],
-      href: "/reports/weekly-study-summary",
-    },
-    {
-      title: "Study voting span by user",
-      description: "Review voting duration",
-      preview: [
-        "Time between each user’s first and last vote",
-        "Vote count and voting-span summary",
-        "A sortable breakdown by participant",
-      ],
-      href: latestStudyId ? `/study/${latestStudyId}/vote-timing` : null,
-    },
-    {
-      title: "Study upvote percentage by user",
-      description: "Compare individual upvote rates",
-      preview: [
-        "Upvote percentage for each participant",
-        "Total votes and upvotes behind each rate",
-        "A ranked user breakdown",
-      ],
-      href: latestStudyId ? `/study/${latestStudyId}/user-upvote-rate` : null,
-    },
-    {
-      title: "Selected user report",
-      description: "Analyze selected raters together",
-      preview: [
-        "Choose a subset of participants to analyze",
-        "Combined votes and upvote percentage for that group",
-        "Comparison with the study baseline and median vote time",
-      ],
-      href: latestStudyId ? `/study/${latestStudyId}/selected-user-report` : null,
-    },
-  ];
+  const studyWindow = latestStudyStart
+    ? latestStudyStart + (latestStudyEnd ? " – " + latestStudyEnd : "")
+    : "Dates unavailable";
 
   return (
-    <div className="min-h-screen bg-background flex flex-col">
-      <TopNavbar />
-      <main className="page-shell flex-1 px-5 py-10 sm:px-8 sm:py-14">
-        <div className="mx-auto w-full max-w-5xl space-y-8">
-          <section className="flex flex-wrap items-end justify-between gap-5">
-            <div>
-              <p className="app-kicker text-xs font-semibold uppercase tracking-[0.24em]">
-                Humor Study Stats
-              </p>
-              <h1 className="mt-3 text-3xl font-semibold tracking-tight sm:text-4xl">
-                Admin dashboard
-              </h1>
-              <p className="app-muted mt-3 max-w-2xl text-sm leading-6 sm:text-base">
-                Explore how audiences respond to AI-written captions, compare
-                humor studies, and review participation patterns.
-              </p>
-            </div>
-            <p className="app-muted text-sm">
-              Signed in as <span className="font-semibold text-foreground">{user?.email}</span>
-            </p>
+    <div className="flex min-h-screen flex-col bg-background">
+      <main className="page-shell flex-1 px-5 py-8 sm:px-8 sm:py-12">
+        <div className="mx-auto w-full max-w-6xl space-y-8">
+          <section className="flex flex-wrap items-end justify-between gap-3">
+            <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">
+              Admin dashboard
+            </h1>
+            {user?.email ? <p className="app-muted text-xs">{user.email}</p> : null}
           </section>
 
+          <Link
+            href="/reports/new-style-report"
+            className="app-button app-button-primary flex min-h-14 w-full items-center justify-center rounded-2xl px-6 py-4 text-base font-semibold transition sm:min-h-16 sm:text-lg"
+          >
+            Browse all studies
+          </Link>
+
           <section
-            className="app-panel rounded-3xl p-6 sm:p-8"
+            className="app-panel rounded-3xl p-5 sm:p-7"
             aria-labelledby="latest-study-heading"
           >
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div>
-                <p className="app-kicker text-xs font-semibold uppercase tracking-[0.2em]">
-                  Start here
+            <div className="flex flex-wrap items-center justify-between gap-5">
+              <div className="min-w-0">
+                <p className="app-kicker text-xs font-semibold uppercase tracking-[0.18em]">
+                  Latest study report
                 </p>
-                <h2
-                  id="latest-study-heading"
-                  className="mt-2 text-2xl font-semibold tracking-tight"
-                >
-                  Latest humor study
+                <h2 id="latest-study-heading" className="mt-2 break-words text-xl font-semibold sm:text-2xl">
+                  {latestStudyTitle ?? "No study available"}
                 </h2>
-                <p className="app-muted mt-2 max-w-2xl text-sm leading-6">
-                  Open the latest study report for caption navigation and voting
-                  activity, including skip rates, time spent, and vote coverage.
-                </p>
+                {latestStudyTitle ? <p className="app-muted mt-1 text-sm">{studyWindow}</p> : null}
               </div>
               {latestNewStyleStudyId ? (
-                <span className="app-card rounded-full px-3 py-1 text-xs font-medium">
-                  Study {latestNewStyleStudyId}
-                </span>
+                <Link
+                  href={"/study/" + latestNewStyleStudyId + "/new-style-report?latest=1"}
+                  className="app-button app-button-primary inline-flex min-h-11 w-full items-center justify-center rounded-xl px-5 py-2.5 text-sm font-semibold transition sm:w-auto"
+                >
+                  Open report
+                </Link>
               ) : null}
             </div>
-
-            {latestNewStyleStudyId ? (
-              <div className="app-card mt-6 rounded-2xl p-5 sm:p-6">
-                <p className="app-muted text-xs font-semibold uppercase tracking-[0.16em]">
-                  Study name
-                </p>
-                <h3 className="mt-2 break-words text-xl font-semibold sm:text-2xl">
-                  {latestStudyTitle}
-                </h3>
-                <div className="mt-5 grid gap-4 sm:grid-cols-2">
-                  <div>
-                    <p className="app-muted text-xs font-semibold uppercase tracking-[0.14em]">
-                      Study window
-                    </p>
-                    <p className="mt-1 text-sm font-medium">
-                      {latestStudyStart ?? "Start date not available"}
-                      {" – "}
-                      {latestStudyEnd ?? "End date not recorded"}
-                    </p>
-                    <p className="app-muted mt-1 text-xs">
-                      Dates shown in Eastern Time.
-                    </p>
-                  </div>
-                  <div className="flex items-end sm:justify-end">
-                    <Link
-                      href={`/study/${latestNewStyleStudyId}/new-style-report`}
-                      className="app-button app-button-primary inline-flex min-h-11 w-full items-center justify-center rounded-xl px-5 py-3 text-center text-sm font-semibold transition sm:w-auto"
-                    >
-                      View latest study stats
-                    </Link>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <p className="app-card mt-6 rounded-2xl p-5 text-sm">
-                No newer-format studies are available yet.
-              </p>
-            )}
           </section>
 
           <section
-            className="app-panel rounded-3xl p-6 sm:p-8"
-            aria-labelledby="report-options-heading"
+            aria-labelledby="reports-heading"
+            className="mt-10 space-y-4 border-t border-[var(--button-border)] pt-8 sm:mt-12 sm:pt-10"
           >
-            <div className="space-y-4">
-              <div>
-                <p className="app-kicker text-xs font-semibold uppercase tracking-[0.2em]">
-                  Explore the data
-                </p>
-                <h2
-                  id="report-options-heading"
-                  className="mt-2 text-2xl font-semibold tracking-tight"
-                >
-                  More ways to investigate
-                </h2>
-                <p className="app-muted mt-2 max-w-2xl text-sm leading-6">
-                  Review vote-level details, compare results across studies,
-                  follow weekly trends, or inspect how individual participants
-                  voted.
-                </p>
-              </div>
-              <details className="group w-full">
-                <summary className="app-button flex min-h-11 w-full cursor-pointer list-none items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition marker:content-none">
-                  Browse reports
-                  <span className="text-xs transition group-open:rotate-180" aria-hidden="true">
-                    &#9660;
-                  </span>
-                </summary>
-                <div className="app-card mt-3 grid w-full items-start gap-3 rounded-xl p-4 sm:grid-cols-2 xl:grid-cols-3">
-                  {additionalReports.map((reportOption) => (
-                    <article
-                      key={reportOption.title}
-                      className="app-panel min-w-0 rounded-xl p-3"
-                    >
-                      {reportOption.href ? (
-                        <Link
-                          href={reportOption.href}
-                          className="block rounded-md text-sm transition hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
-                        >
-                          <span className="block font-semibold">{reportOption.title}</span>
-                          <span className="app-muted mt-0.5 block text-xs">
-                            {reportOption.description}
-                          </span>
-                        </Link>
-                      ) : (
-                        <div className="text-sm opacity-60">
-                          <span className="block font-semibold">{reportOption.title}</span>
-                          <span className="app-muted mt-0.5 block text-xs">
-                            {reportOption.description}
-                          </span>
-                        </div>
-                      )}
-
-                      <details className="group mt-3 border-t border-[var(--button-border)] pt-2">
-                        <summary className="app-button inline-flex cursor-pointer list-none items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition marker:content-none">
-                          Preview report
-                          <span
-                            className="text-[0.65rem] transition group-open:rotate-180"
-                            aria-hidden="true"
-                          >
-                            &#9660;
-                          </span>
-                        </summary>
-                        <div className="app-muted mt-2 rounded-lg bg-black/[0.04] p-3 text-xs dark:bg-white/[0.04]">
-                          <p className="font-semibold text-foreground">This report includes:</p>
-                          <ul className="mt-2 list-disc space-y-1 pl-4 leading-5">
-                            {reportOption.preview.map((previewItem) => (
-                              <li key={previewItem}>{previewItem}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      </details>
-                    </article>
-                  ))}
+            <h2 id="reports-heading" className="text-xl font-semibold tracking-tight">
+              Detailed Reports
+            </h2>
+            <div className="grid gap-6 lg:grid-cols-2">
+              <section className="app-panel rounded-2xl p-4 sm:p-5" aria-labelledby="study-reports-heading">
+                <h3 id="study-reports-heading" className="mb-3 text-sm font-semibold">
+                  For one study
+                </h3>
+                <div className="grid gap-2">
+                  <ReportLink
+                    href="/reports/study-detail"
+                    title="Study details"
+                    description="Votes and caption results"
+                    includes={[
+                      "Total votes and vote distribution",
+                      "Vote timing summary",
+                      "Caption-by-caption vote coverage",
+                    ]}
+                  />
+                  <ReportLink
+                    href="/reports/study-engagement-risk"
+                    title="Participant engagement"
+                    description="Voting patterns and timing"
+                    includes={[
+                      "Participation risk scores by user",
+                      "Voting speed and agreement with study consensus",
+                      "Vote-pattern variety and polarity",
+                    ]}
+                  />
+                  <ReportLink
+                    href="/reports/study-vote-timing"
+                    title="Voting span"
+                    description="Time spent voting"
+                    includes={[
+                      "Time from each user’s first to last vote",
+                      "Vote counts and voting-span summary",
+                      "Sortable participant breakdown",
+                    ]}
+                  />
+                  <ReportLink
+                    href="/reports/study-user-upvote-rate"
+                    title="Participant upvote rates"
+                    description="Compare individual voting rates"
+                    includes={[
+                      "Upvote percentage for each participant",
+                      "Vote and upvote counts behind each rate",
+                      "Ranked participant breakdown",
+                    ]}
+                  />
+                  <ReportLink
+                    href="/reports/selected-user-report"
+                    title="Selected participants"
+                    description="Analyze a chosen group"
+                    includes={[
+                      "Choose participants to analyze together",
+                      "Combined upvote rate and votes for the group",
+                      "Comparison with study baseline and median vote time",
+                    ]}
+                  />
                 </div>
-              </details>
+              </section>
+
+              <section className="app-panel rounded-2xl p-4 sm:p-5" aria-labelledby="cross-study-heading">
+                <h3 id="cross-study-heading" className="mb-3 text-sm font-semibold">
+                  Across studies
+                </h3>
+                <div className="grid content-start gap-2">
+                  <ReportLink
+                    href="/reports/study-comparison"
+                    title="Study comparison"
+                    description="Compare two studies"
+                    includes={[
+                      "Vote totals and weighted scores",
+                      "Caption coverage and shared captions",
+                      "Differences between study results",
+                    ]}
+                  />
+                  <ReportLink
+                    href="/reports/weekly-study-summary"
+                    title="Weekly summary"
+                    description="Track trends over time"
+                    includes={[
+                      "Weighted score across recent studies",
+                      "Caption and vote volume by study",
+                      "Votes per caption over time",
+                    ]}
+                  />
+                </div>
+              </section>
             </div>
           </section>
         </div>
